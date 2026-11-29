@@ -63,9 +63,11 @@ class FirestoreEvidenceSyncManager(private val context: Context) {
 
     private val tag = "EvidenceSyncMgr"
     private val database = AppDatabase.getDatabase(context)
-    private val firestore: FirebaseFirestore by lazy {
-        FirebaseFirestore.getInstance(context.applicationContext.getString(R.string.firestore_database_id))
+    private val firestoreOrNull: FirebaseFirestore? by lazy {
+        FirebaseSafeProvider.getFirestoreOrNull(context)
     }
+    private val firestore: FirebaseFirestore
+        get() = firestoreOrNull ?: throw IllegalStateException("Cloud database unavailable.")
     private val uploadedFileSignatures = ConcurrentHashMap.newKeySet<String>()
 
     companion object {
@@ -79,7 +81,8 @@ class FirestoreEvidenceSyncManager(private val context: Context) {
         authorizedEmails: List<String> = emptyList(),
         extraMediaFiles: List<Pair<String, File>> = emptyList()
     ): Boolean = withContext(Dispatchers.IO) {
-        val uid = Firebase.auth.currentUser?.uid
+        if (firestoreOrNull == null) return@withContext false
+        val uid = FirebaseSafeProvider.getAuthOrNull(context)?.currentUser?.uid
         if (uid.isNullOrBlank()) {
             Log.i(tag, "Skipping cloud vault upload (user offline / not signed in)")
             return@withContext false
@@ -239,10 +242,12 @@ class FirestoreEvidenceSyncManager(private val context: Context) {
      */
     suspend fun fetchMediaSummaryForIncident(incidentId: String): List<CloudMediaItemSummary> =
         withContext(Dispatchers.IO) {
-            val uid = Firebase.auth.currentUser?.uid ?: return@withContext emptyList()
+            if (firestoreOrNull == null) return@withContext emptyList()
+            val authUser = FirebaseSafeProvider.getAuthOrNull(context)?.currentUser ?: return@withContext emptyList()
+            val uid = authUser.uid
             val cleanInc = sanitizeId(incidentId)
             return@withContext try {
-                val chunks = queryAuthorizedChunks(cleanInc, uid, Firebase.auth.currentUser?.email.orEmpty())
+                val chunks = queryAuthorizedChunks(cleanInc, uid, authUser.email.orEmpty())
                 chunks.groupBy { "${it.mediaKind}::${it.fileName}" }
                     .values
                     .mapNotNull { group ->
@@ -269,9 +274,11 @@ class FirestoreEvidenceSyncManager(private val context: Context) {
         incidentId: String,
         mediaKind: String
     ): File? = withContext(Dispatchers.IO) {
-        val uid = Firebase.auth.currentUser?.uid ?: return@withContext null
+        if (firestoreOrNull == null) return@withContext null
+        val authUser = FirebaseSafeProvider.getAuthOrNull(context)?.currentUser ?: return@withContext null
+        val uid = authUser.uid
         val cleanInc = sanitizeId(incidentId)
-        val chunks = queryAuthorizedChunks(cleanInc, uid, Firebase.auth.currentUser?.email.orEmpty())
+        val chunks = queryAuthorizedChunks(cleanInc, uid, authUser.email.orEmpty())
             .filter { it.mediaKind.equals(mediaKind, ignoreCase = true) }
         if (chunks.isEmpty()) return@withContext null
 
@@ -334,7 +341,8 @@ class FirestoreEvidenceSyncManager(private val context: Context) {
     }
 
     suspend fun purgeIncidentVaultChunks(incidentId: String) = withContext(Dispatchers.IO) {
-        val uid = Firebase.auth.currentUser?.uid ?: return@withContext
+        if (firestoreOrNull == null) return@withContext
+        val uid = FirebaseSafeProvider.getAuthOrNull(context)?.currentUser?.uid ?: return@withContext
         val cleanInc = sanitizeId(incidentId)
         try {
             val snap = firestore.collection("evidence_vault")

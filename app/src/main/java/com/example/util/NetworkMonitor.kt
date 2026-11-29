@@ -17,11 +17,13 @@ class NetworkMonitor(
     private val onNetworkRestored: suspend () -> Unit = {},
     private val onNetworkLost: suspend () -> Unit = {}
 ) {
-    private val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private val connectivityManager = runCatching {
+        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    }.getOrNull()
     private val _isOnline = MutableStateFlow(checkInitialConnectivity())
     val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
 
-    private var wasOffline = !checkInitialConnectivity()
+    private var wasOffline = !_isOnline.value
     private var lastNetworkLostTriggeredMs = 0L
     private val scope = CoroutineScope(Dispatchers.IO)
 
@@ -37,11 +39,15 @@ class NetworkMonitor(
     }
 
     private fun checkInitialConnectivity(): Boolean {
-        val cm = connectivityManager ?: return false
-        val activeNetwork = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        return try {
+            val cm = connectivityManager ?: return false
+            val activeNetwork = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun handleConnectivityDrop() {
@@ -55,7 +61,7 @@ class NetworkMonitor(
                 scope.launch {
                     try {
                         onNetworkLost()
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                     }
                 }
             }
@@ -64,51 +70,54 @@ class NetworkMonitor(
 
     private fun registerNetworkCallback() {
         val cm = connectivityManager ?: return
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
+        try {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
 
-        cm.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                val caps = cm.getNetworkCapabilities(network)
-                val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != false
-                if (validated) {
-                    val previouslyOffline = !_isOnline.value || wasOffline
-                    _isOnline.value = true
-                    wasOffline = false
-                    if (previouslyOffline) {
-                        scope.launch {
-                            onNetworkRestored()
+            cm.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+                    val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != false
+                    if (validated) {
+                        val previouslyOffline = !_isOnline.value || wasOffline
+                        _isOnline.value = true
+                        wasOffline = false
+                        if (previouslyOffline) {
+                            scope.launch {
+                                runCatching { onNetworkRestored() }
+                            }
                         }
                     }
                 }
-            }
 
-            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                val previouslyOffline = !_isOnline.value || wasOffline
-                val previouslyOnline = _isOnline.value && !wasOffline
-                _isOnline.value = hasInternet
-                wasOffline = !hasInternet
-                if (hasInternet && previouslyOffline) {
-                    scope.launch {
-                        onNetworkRestored()
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    val previouslyOffline = !_isOnline.value || wasOffline
+                    val previouslyOnline = _isOnline.value && !wasOffline
+                    _isOnline.value = hasInternet
+                    wasOffline = !hasInternet
+                    if (hasInternet && previouslyOffline) {
+                        scope.launch {
+                            runCatching { onNetworkRestored() }
+                        }
+                    } else if (!hasInternet && previouslyOnline && !checkInitialConnectivity()) {
+                        handleConnectivityDrop()
                     }
-                } else if (!hasInternet && previouslyOnline && !checkInitialConnectivity()) {
+                }
+
+                override fun onLost(network: Network) {
+                    if (!checkInitialConnectivity()) {
+                        handleConnectivityDrop()
+                    }
+                }
+
+                override fun onUnavailable() {
                     handleConnectivityDrop()
                 }
-            }
-
-            override fun onLost(network: Network) {
-                if (!checkInitialConnectivity()) {
-                    handleConnectivityDrop()
-                }
-            }
-
-            override fun onUnavailable() {
-                handleConnectivityDrop()
-            }
-        })
+            })
+        } catch (_: Throwable) {
+        }
     }
 }

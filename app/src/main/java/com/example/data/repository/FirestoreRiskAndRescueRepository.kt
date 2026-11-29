@@ -14,6 +14,7 @@ import com.example.risk.PoliceEscalationStatus
 import com.example.risk.ReceiptDeliveryState
 import com.example.risk.RiskAssessmentResult
 import com.example.risk.RiskLevel
+import com.example.util.FirebaseSafeProvider
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.auth
@@ -83,19 +84,22 @@ data class CloudHexRescueRequest(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
-class FirestoreRiskAndRescueRepository(private val db: FirebaseFirestore) {
+class FirestoreRiskAndRescueRepository(private val dbProvider: () -> FirebaseFirestore?) {
 
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    constructor(db: FirebaseFirestore) : this({ db })
+
+    constructor(context: Context) : this({
+        FirebaseSafeProvider.getFirestoreOrNull(context)
+    })
+
+    private val db: FirebaseFirestore
+        get() = dbProvider() ?: throw IllegalStateException("Cloud database unavailable; offline vault active.")
 
     private val auth get() = Firebase.auth
 
     private fun currentUidOrNull(): String? = try {
         auth.currentUser?.uid
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         null
     }
 
@@ -568,13 +572,14 @@ class FirestoreRiskAndRescueRepository(private val db: FirebaseFirestore) {
     }
 
     fun observeActiveHexRescueRequests(): Flow<List<HexRescueAlert>> = flow {
+        val firestore = dbProvider()
         val currentUid = currentUidOrNull()
-        if (currentUid == null) {
+        if (firestore == null || currentUid == null) {
             emit(emptyList())
             return@flow
         }
         val path = "hex_rescue_requests"
-        val query = db.collection(path).whereIn(
+        val query = firestore.collection(path).whereIn(
             "lifecycleState",
             listOf(
                 HexRescueLifecycleState.REQUEST_CREATED.name,

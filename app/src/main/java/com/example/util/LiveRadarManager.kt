@@ -74,18 +74,14 @@ class LiveRadarManager(private val context: Context) {
     private val tag = "LiveRadarManager"
     private val scope = CoroutineScope(Dispatchers.IO)
 
-    private val firestore by lazy {
-        try {
-            val dbId = context.getString(R.string.firestore_database_id)
-            Firebase.firestore(dbId)
-        } catch (_: Exception) {
-            Firebase.firestore
-        }
+    private val firestoreOrNull by lazy {
+        FirebaseSafeProvider.getFirestoreOrNull(context)
     }
+    private val firestore get() = firestoreOrNull!!
 
     private val cacheFile by lazy { File(context.filesDir, "live_radar_cache.json") }
 
-    private val _radarPins = MutableStateFlow<Map<String, LiveRadarPin>>(loadCachedPins())
+    private val _radarPins = MutableStateFlow<Map<String, LiveRadarPin>>(emptyMap())
     val radarPins: StateFlow<Map<String, LiveRadarPin>> = _radarPins.asStateFlow()
 
     private val _nearbyUsers = MutableStateFlow<List<NearbySupportUser>>(emptyList())
@@ -102,11 +98,10 @@ class LiveRadarManager(private val context: Context) {
     private var lastLowBatteryAlerted = false
 
     private val rtdbRoot: DatabaseReference? by lazy {
-        try {
-            Firebase.database("https://gen-lang-client-0320672030-default-rtdb.firebaseio.com").reference
-        } catch (_: Exception) {
-            try { Firebase.database.reference } catch (_: Exception) { null }
-        }
+        FirebaseSafeProvider.getDatabaseRefOrNull(
+            context,
+            "https://gen-lang-client-0320672030-default-rtdb.firebaseio.com"
+        ) ?: FirebaseSafeProvider.getDatabaseRefOrNull(context, null)
     }
 
     private var uidQueryRegistration: ListenerRegistration? = null
@@ -131,7 +126,13 @@ class LiveRadarManager(private val context: Context) {
     private var uidToEmail: Map<String, String> = emptyMap()
 
     init {
-        startListeningSafe()
+        scope.launch {
+            val cached = runCatching { loadCachedPins() }.getOrDefault(emptyMap())
+            if (cached.isNotEmpty() && _radarPins.value.isEmpty()) {
+                _radarPins.value = cached
+            }
+            startListeningSafe()
+        }
     }
 
     fun setConnectivityOnline(online: Boolean) {
@@ -161,8 +162,9 @@ class LiveRadarManager(private val context: Context) {
     }
 
     fun startListeningSafe() {
-        val myUser = try { Firebase.auth.currentUser } catch (_: Exception) { null }
-        val myUid = myUser?.uid?.takeIf { it.isNotBlank() } ?: return
+        if (firestoreOrNull == null) return
+        val myUser = FirebaseSafeProvider.getAuthOrNull(context)?.currentUser ?: return
+        val myUid = myUser.uid.takeIf { it.isNotBlank() } ?: return
         val myEmail = myUser.email?.trim()?.lowercase(Locale.US).orEmpty()
 
         // If user just signed in or switched account, migrate away from LOCAL-SELF & reset old listeners

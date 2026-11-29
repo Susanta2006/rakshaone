@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.annotation.Keep
 import com.example.R
 import com.example.data.model.UserProfileEntity
+import com.example.util.FirebaseSafeProvider
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.auth
@@ -105,25 +106,34 @@ data class PhoneDirectoryEntry(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
-class FirestoreProfileRepository(private val db: FirebaseFirestore) {
+class FirestoreProfileRepository(private val dbProvider: () -> FirebaseFirestore?) {
 
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    constructor(db: FirebaseFirestore) : this({ db })
+
+    constructor(context: Context) : this({
+        FirebaseSafeProvider.getFirestoreOrNull(context)
+    })
+
+    private val db: FirebaseFirestore
+        get() = dbProvider() ?: throw IllegalStateException("Cloud database unavailable; offline vault active.")
 
     private val auth get() = Firebase.auth
 
     private fun requireUserId(): String {
-        return auth.currentUser?.uid
+        val safeAuth = runCatching { auth }.getOrNull()
+        return safeAuth?.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
     }
 
     fun observeProfile(userId: String): Flow<CloudUserSafetyProfile?> = flow {
+        val firestore = dbProvider()
+        if (firestore == null) {
+            emit(null)
+            return@flow
+        }
         val uid = requireUserId()
         check(uid == userId) { "Refusing to observe cross-user profile." }
-        val docRef = db.collection("users").document(uid)
+        val docRef = firestore.collection("users").document(uid)
         val path = docRef.path
         emitAll(
             docRef.snapshots()

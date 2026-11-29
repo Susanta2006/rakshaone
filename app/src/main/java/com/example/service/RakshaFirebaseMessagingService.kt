@@ -126,17 +126,15 @@ class RakshaFirebaseMessagingService : FirebaseMessagingService() {
         super.onNewToken(token)
         serviceScope.launch {
             try {
-                val uid = Firebase.auth.currentUser?.uid
-                if (!uid.isNullOrBlank()) {
-                    val firestore = FirebaseFirestore.getInstance(
-                        applicationContext.getString(R.string.firestore_database_id)
-                    )
+                val uid = com.example.util.FirebaseSafeProvider.getAuthOrNull(applicationContext)?.currentUser?.uid
+                val firestore = com.example.util.FirebaseSafeProvider.getFirestoreOrNull(applicationContext)
+                if (!uid.isNullOrBlank() && firestore != null) {
                     firestore.collection("users")
                         .document(uid)
                         .update("fcmToken", token)
                         .await()
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
     }
@@ -201,7 +199,7 @@ class RakshaFirebaseMessagingService : FirebaseMessagingService() {
         }
 
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setSmallIcon(R.drawable.ic_raksha_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setPriority(NotificationCompat.PRIORITY_MAX)

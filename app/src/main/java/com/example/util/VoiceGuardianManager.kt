@@ -165,7 +165,7 @@ class VoiceGuardianManager(private val context: Context) {
                     _voiceStatusNote.value = "System speech engine unavailable on this device"
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             isTtsReady = false
         }
     }

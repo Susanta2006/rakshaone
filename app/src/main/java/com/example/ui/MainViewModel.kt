@@ -106,6 +106,12 @@ enum class SosCountdownState {
     ACTIVE
 }
 
+sealed class AppStartupState {
+    data object Initializing : AppStartupState()
+    data object Ready : AppStartupState()
+    data class Error(val message: String) : AppStartupState()
+}
+
 data class SosChannelStatus(
     val incidentId: String,
     val isOnline: Boolean,
@@ -125,6 +131,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val mlServiceManager = MLServiceManager(application)
     val voiceGuardianManager = VoiceGuardianManager(application)
     val zeroFirBuilder = ZeroFirTimelineBuilder(application)
+
+    private val _startupState = MutableStateFlow<AppStartupState>(AppStartupState.Initializing)
+    val startupState: StateFlow<AppStartupState> = _startupState.asStateFlow()
 
     val authState: StateFlow<AuthState> = authManager.authState
     val currentUser: StateFlow<FirebaseUser?> = authManager.currentUser
@@ -447,15 +456,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Staged async resource initialization (Firebase check, Room warmup, offline cache, Storage Warden, ML Kit)
+        initializeAppResources()
+
         // Stream incoming guardian emergency dispatches with offline-resilient local Room cache
         viewModelScope.launch {
-            // Cold-boot offline hydration from local Room database
-            try {
-                val cached = repository.getCachedGuardianDispatchesOnce()
-                if (cached.isNotEmpty() && _incomingGuardianAlerts.value.isEmpty()) {
-                    _incomingGuardianAlerts.value = cached
-                }
-            } catch (_: Exception) {}
 
             @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
             currentUser.flatMapLatest { user ->
@@ -531,14 +536,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (locationWrapper.hasFineLocationPermission()) {
             startLocationTracking()
-        }
-
-        // Startup Storage Warden pass & ML Kit OCR/Face client initialization
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
-            mlServiceManager.initialize()
-        }
-        viewModelScope.launch {
-            repository.storageWardenManager.runOptimizationPass()
         }
 
         viewModelScope.launch {
@@ -3079,11 +3076,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun retryInitialization() {
+        initializeAppResources()
+    }
+
+    private fun initializeAppResources() {
+        viewModelScope.launch {
+            _startupState.value = AppStartupState.Initializing
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.example.util.FirebaseSafeProvider.ensureFirebaseInitialized(getApplication())
+                    repository.warmupDatabase()
+                    runCatching {
+                        val cached = repository.getCachedGuardianDispatchesOnce()
+                        if (cached.isNotEmpty() && _incomingGuardianAlerts.value.isEmpty()) {
+                            _incomingGuardianAlerts.value = cached
+                        }
+                    }
+                    runCatching { repository.storageWardenManager.runOptimizationPass() }
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    runCatching { mlServiceManager.initialize() }
+                }
+                _startupState.value = AppStartupState.Ready
+            } catch (t: Throwable) {
+                _startupState.value = AppStartupState.Error(
+                    t.localizedMessage ?: "Unable to initialize local safety database."
+                )
+            }
+        }
+    }
+
     fun syncLockscreenVolumeSosService() {
-        if (_isVolumeDownSilentSosEnabled.value) {
-            LockscreenVolumeSosService.start(getApplication())
-        } else {
-            LockscreenVolumeSosService.stop(getApplication())
+        if (_startupState.value !is AppStartupState.Ready) return
+        runCatching {
+            if (_isVolumeDownSilentSosEnabled.value) {
+                LockscreenVolumeSosService.start(getApplication())
+            } else {
+                LockscreenVolumeSosService.stop(getApplication())
+            }
         }
     }
 

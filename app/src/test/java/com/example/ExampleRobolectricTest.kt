@@ -1492,5 +1492,65 @@ class ExampleRobolectricTest {
       assertEquals("base64_sample_jpg", match?.frontPhotoBase64)
     }
   }
+
+  @Test
+  fun `cold start MainActivity completes resource loading and renders UI without crashing`() {
+    val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+    val activity = controller.get()
+    assertNotNull(activity)
+
+    val deadline = System.currentTimeMillis() + 5_000L
+    val vm = androidx.lifecycle.ViewModelProvider(activity)[com.example.ui.MainViewModel::class.java]
+    while (vm.startupState.value !is com.example.ui.AppStartupState.Ready && System.currentTimeMillis() < deadline) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      Thread.sleep(25L)
+    }
+    assertTrue(
+      "Expected AppStartupState.Ready after startup warmup, got ${vm.startupState.value}",
+      vm.startupState.value is com.example.ui.AppStartupState.Ready
+    )
+    controller.pause().stop().destroy()
+  }
+
+  @Test
+  fun `LockscreenVolumeSosService promotes safely and uses lightweight vector notification icon`() {
+    val serviceController = org.robolectric.Robolectric.buildService(
+      com.example.service.LockscreenVolumeSosService::class.java,
+      android.content.Intent(
+        ApplicationProvider.getApplicationContext(),
+        com.example.service.LockscreenVolumeSosService::class.java
+      ).setAction(com.example.service.LockscreenVolumeSosService.ACTION_START_GUARD)
+    )
+    val service = serviceController.create().startCommand(0, 1).get()
+    val shadowService = org.robolectric.Shadows.shadowOf(service)
+    val notification = shadowService.lastForegroundNotification
+    assertNotNull("Expected foreground notification when LockscreenVolumeSosService starts", notification)
+    assertEquals(R.drawable.ic_raksha_notification, notification.smallIcon.resId)
+    serviceController.destroy()
+  }
+
+  @Test
+  fun `repositories and monitors remain safe when FirebaseApp is cleared or unconfigured`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    // Verify vector notification & launcher assets resolve cleanly
+    assertNotNull(androidx.core.content.ContextCompat.getDrawable(app, R.drawable.ic_raksha_notification))
+    assertNotNull(androidx.core.content.ContextCompat.getDrawable(app, R.drawable.ic_launcher_monochrome))
+
+    val profileRepo = com.example.data.repository.FirestoreProfileRepository { null }
+    val dispatchRepo = com.example.data.repository.FirestoreEmergencyDispatchRepository { null }
+    val riskRepo = com.example.data.repository.FirestoreRiskAndRescueRepository { null }
+    val circleRepo = com.example.data.repository.FirestoreCircleAndAiSyncRepository { null }
+    val monitor = com.example.util.NetworkMonitor(app)
+
+    runBlocking {
+      assertNull(profileRepo.observeProfile("any-uid").first())
+      assertTrue(dispatchRepo.observeIncomingGuardianAlerts("uid-1", "test@example.com").first().isEmpty())
+      assertTrue(riskRepo.observeActiveHexRescueRequests().first().isEmpty())
+      assertTrue(circleRepo.syncUpsertTrustedContact(
+        TrustedContactEntity(name = "Mom", relationship = "Mother", phone = "+919800000001", priority = 1)
+      ).isSuccess)
+    }
+    assertNotNull(monitor.isOnline.value)
+  }
 }
 

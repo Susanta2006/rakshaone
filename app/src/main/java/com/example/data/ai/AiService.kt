@@ -361,6 +361,9 @@ class AiService {
             }
             AppCheckRuntimeState.lastTokenError = null
             tokenResult.token.isNotBlank()
+        } catch (_: TimeoutCancellationException) {
+            AppCheckRuntimeState.lastTokenError = "App Check token timed out"
+            false
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -504,8 +507,6 @@ class AiService {
                     )
                 )
             }
-        } catch (e: CancellationException) {
-            throw e
         } catch (_: TimeoutCancellationException) {
             Log.w(tag, "Cloud AI timed out — falling back to Smart Local Companion")
             val offlineText = SurakshaContextBuilder.buildLocalResponse(
@@ -526,6 +527,8 @@ class AiService {
                     )
                 )
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(tag, "Cloud AI unavailable (${e.localizedMessage}) — seamlessly using Smart Local Companion")
             val offlineText = SurakshaContextBuilder.buildLocalResponse(
@@ -599,6 +602,19 @@ class AiService {
                     showSosAction = isUrgent
                 )
             }
+        } catch (_: TimeoutCancellationException) {
+            AiMessage(
+                sender = "assistant",
+                text = SurakshaContextBuilder.buildLocalResponse(
+                    query = userQuery,
+                    primarySosNumber = dialTarget,
+                    languageName = languageName,
+                    runtimeContext = runtimeContext,
+                    persona = persona
+                ),
+                isEmergencyAlert = isUrgent,
+                showSosAction = isUrgent
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

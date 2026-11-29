@@ -20,6 +20,7 @@ class RakshaOneApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         setupGlobalCrashShield()
+        com.example.util.FirebaseSafeProvider.ensureFirebaseInitialized(this)
     }
 
     private fun setupGlobalCrashShield() {

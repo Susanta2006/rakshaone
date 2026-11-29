@@ -269,11 +269,11 @@ class R3CriticalMonitorWorker(
 
     private suspend fun findRemoteR3CriticalIncidentIfOnline(repository: SafetyRepository): String? {
         if (!repository.networkMonitor.isInternetCurrentlyAvailable()) return null
-        val uid = Firebase.auth.currentUser?.uid ?: return null
+        val uid = com.example.util.FirebaseSafeProvider.getAuthOrNull(applicationContext)?.currentUser?.uid
+            ?: return null
+        val firestore = com.example.util.FirebaseSafeProvider.getFirestoreOrNull(applicationContext)
+            ?: return null
         return try {
-            val firestore = FirebaseFirestore.getInstance(
-                applicationContext.getString(R.string.firestore_database_id)
-            )
             val snap = firestore.collection("emergency_dispatches")
                 .whereEqualTo("senderUid", uid)
                 .whereEqualTo("status", "ACTIVE")
@@ -284,7 +284,7 @@ class R3CriticalMonitorWorker(
                 val alertType = doc.getString("alertType").orEmpty()
                 alertType.equals("SOS", ignoreCase = true) || alertType.equals("ANTI_SNATCH", ignoreCase = true)
             }?.getString("incidentId")
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }

@@ -7,6 +7,7 @@ import android.util.Base64
 import android.util.Log
 import androidx.annotation.Keep
 import com.example.R
+import com.example.util.FirebaseSafeProvider
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.auth
@@ -67,18 +68,22 @@ data class CloudEmergencyDispatch(
  * (GPS, Google Maps link, Front+Rear compressed JPEG evidence, SHA-256 digests, and medical card)
  * to Firestore so signed-in trusted guardians receive direct push alerts by phone UID or email.
  */
-class FirestoreEmergencyDispatchRepository(private val db: FirebaseFirestore) {
+class FirestoreEmergencyDispatchRepository(private val dbProvider: () -> FirebaseFirestore?) {
 
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    constructor(db: FirebaseFirestore) : this({ db })
+
+    constructor(context: Context) : this({
+        FirebaseSafeProvider.getFirestoreOrNull(context)
+    })
+
+    private val db: FirebaseFirestore
+        get() = dbProvider() ?: throw IllegalStateException("Cloud database unavailable; offline vault active.")
 
     private val auth get() = Firebase.auth
 
     private fun requireUserId(): String {
-        return auth.currentUser?.uid
+        val safeAuth = runCatching { auth }.getOrNull()
+        return safeAuth?.currentUser?.uid
             ?: throw IllegalStateException("Google Sign-In required for automated cloud guardian dispatch.")
     }
 
@@ -298,9 +303,11 @@ class FirestoreEmergencyDispatchRepository(private val db: FirebaseFirestore) {
      * either via normalized phone UID (`authorizedUids`) OR email (`authorizedEmails`).
      */
     fun observeIncomingGuardianAlerts(currentUid: String, guardianEmail: String): Flow<List<CloudEmergencyDispatch>> = callbackFlow {
+        val firestore = dbProvider()
+        val safeAuth = runCatching { auth }.getOrNull()
         val cleanUid = currentUid.trim()
         val normalizedEmail = guardianEmail.trim().lowercase(Locale.US)
-        if (auth.currentUser == null || (cleanUid.isBlank() && normalizedEmail.isBlank())) {
+        if (firestore == null || safeAuth?.currentUser == null || (cleanUid.isBlank() && normalizedEmail.isBlank())) {
             trySend(emptyList())
             close()
             return@callbackFlow

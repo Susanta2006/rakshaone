@@ -57,11 +57,7 @@ class AuthManager(private val context: Context) {
     }
 
     fun isFirebaseConfigured(): Boolean {
-        return try {
-            FirebaseApp.getApps(appContext).isNotEmpty()
-        } catch (_: Exception) {
-            false
-        }
+        return com.example.util.FirebaseSafeProvider.ensureFirebaseInitialized(appContext)
     }
 
     init {
@@ -73,8 +69,8 @@ class AuthManager(private val context: Context) {
                     _authState.value = AuthState.Authenticated(existingUser)
                 }
                 auth.addAuthStateListener(authListener)
-            } catch (e: Exception) {
-                Log.w(tag, "Failed to attach FirebaseAuth listener: ${e.message}")
+            } catch (t: Throwable) {
+                Log.w(tag, "Failed to attach FirebaseAuth listener: ${t.message}")
             }
         }
     }

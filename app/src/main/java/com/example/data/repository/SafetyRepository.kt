@@ -271,7 +271,7 @@ class SafetyRepository(private val context: Context) {
     }
 
     init {
-        com.example.service.R3CriticalMonitorWorker.schedulePeriodicMonitor(context)
+        runCatching { com.example.service.R3CriticalMonitorWorker.schedulePeriodicMonitor(context) }
         repositoryScope.launch {
             val zones = database.highRiskZoneDao().getActiveZonesOnce()
             if (zones.isNotEmpty()) {
@@ -2773,6 +2773,10 @@ class SafetyRepository(private val context: Context) {
     // Real regional emergency service numbers based on current GPS / SIM / Locale
     fun getNearbyFacilities(): List<NearbyFacility> {
         return realtimeEmergencyService.getDynamicNearbyFacilities(realLocation.value)
+    }
+
+    suspend fun warmupDatabase() = withContext(Dispatchers.IO) {
+        database.userDao().getUserProfileOnce()
     }
 
     companion object {

@@ -94,11 +94,16 @@ class LockscreenVolumeSosService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        repository = SafetyRepository.getInstance(applicationContext)
-        createNotificationChannels()
-        registerBroadcastListeners()
-        initMediaSession()
-        _isGuardRunning.value = true
+        try {
+            repository = SafetyRepository.getInstance(applicationContext)
+            createNotificationChannels()
+            registerBroadcastListeners()
+            initMediaSession()
+            _isGuardRunning.value = true
+        } catch (t: Throwable) {
+            Log.e(TAG, "LockscreenVolumeSosService onCreate fallback: ${t.message}", t)
+            _isGuardRunning.value = false
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -107,13 +112,18 @@ class LockscreenVolumeSosService : Service() {
             _isGuardRunning.value = false
             try {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
             stopSelf(startId)
             return START_NOT_STICKY
         }
 
-        promoteToForeground("Armed for Lockscreen / Screen-Off 3x Volume-Down Silent SOS")
+        val promoted = promoteToForeground("Armed for Lockscreen / Screen-Off 3x Volume-Down Silent SOS")
+        if (!promoted) {
+            _isGuardRunning.value = false
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         syncSessionWithLockState()
         return START_STICKY
     }
@@ -352,21 +362,28 @@ class LockscreenVolumeSosService : Service() {
         }
     }
 
-    private fun promoteToForeground(statusText: String) {
-        val notification = buildNotification(statusText)
-        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        } else {
-            0
+    private fun promoteToForeground(statusText: String): Boolean {
+        return try {
+            createNotificationChannels()
+            val notification = buildNotification(statusText)
+            val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Foreground promotion aborted gracefully on this OS state: ${t.message}", t)
+            false
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
     }
 
     private fun updateNotification(statusText: String) {
         try {
             val nm = getSystemService(NotificationManager::class.java)
             nm?.notify(NOTIFICATION_ID, buildNotification(statusText))
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -379,7 +396,7 @@ class LockscreenVolumeSosService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_raksha_notification)
             .setContentTitle("RakshaOne Lockscreen Stealth Guard")
             .setContentText(statusText)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -390,17 +407,20 @@ class LockscreenVolumeSosService : Service() {
     }
 
     private fun createNotificationChannels() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java) ?: return
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Lockscreen Hardware SOS Guard",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Allows quick 3x Volume-Down Silent SOS when your phone is locked or screen is off"
-                setShowBadge(false)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = getSystemService(NotificationManager::class.java) ?: return
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Lockscreen Hardware SOS Guard",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Allows quick 3x Volume-Down Silent SOS when your phone is locked or screen is off"
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(channel)
             }
-            nm.createNotificationChannel(channel)
+        } catch (_: Throwable) {
         }
     }
 

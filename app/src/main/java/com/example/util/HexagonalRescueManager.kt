@@ -678,7 +678,7 @@ class HexagonalRescueManager(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_raksha_notification)
                 .setContentTitle("HELP REQUEST • ${alert.compassSector} (${alert.distanceMeters.toInt()}m)")
                 .setContentText("${alert.victimName}: ${alert.dangerType} • ${alert.sourceChannel}")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)

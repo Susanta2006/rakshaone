@@ -5,6 +5,7 @@ import androidx.annotation.Keep
 import com.example.R
 import com.example.data.model.TrustedContactEntity
 import com.example.util.AiLearningStateSnapshot
+import com.example.util.FirebaseSafeProvider
 import com.example.util.PhoneNormalizer
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
@@ -55,15 +56,18 @@ data class CloudAiSafetyStateDoc(
  * calibration/state (`users/{uid}/ai_safety_state`) durably synced in Firestore
  * across reinstalls and signed-in devices.
  */
-class FirestoreCircleAndAiSyncRepository(private val db: FirebaseFirestore) {
+class FirestoreCircleAndAiSyncRepository(private val dbProvider: () -> FirebaseFirestore?) {
 
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    constructor(db: FirebaseFirestore) : this({ db })
 
-    private val auth get() = Firebase.auth
+    constructor(context: Context) : this({
+        FirebaseSafeProvider.getFirestoreOrNull(context)
+    })
+
+    private val db: FirebaseFirestore
+        get() = dbProvider() ?: throw IllegalStateException("Cloud database unavailable; offline vault active.")
+
+    private val auth get() = FirebaseSafeProvider.getAuthOrNull()
 
     private fun contactDocKey(phone: String, fallbackName: String): String {
         val canonical = PhoneNormalizer.canonicalPhoneKey(phone)
@@ -73,7 +77,7 @@ class FirestoreCircleAndAiSyncRepository(private val db: FirebaseFirestore) {
 
     suspend fun syncUpsertTrustedContact(contact: TrustedContactEntity): Result<Unit> =
         withContext(Dispatchers.IO) {
-            val uid = auth.currentUser?.uid ?: return@withContext Result.success(Unit)
+            val uid = auth?.currentUser?.uid ?: return@withContext Result.success(Unit)
             val docId = contactDocKey(contact.phone, contact.name)
             val path = "users/$uid/trusted_contacts/$docId"
             return@withContext try {
@@ -104,7 +108,7 @@ class FirestoreCircleAndAiSyncRepository(private val db: FirebaseFirestore) {
 
     suspend fun syncDeleteTrustedContact(contact: TrustedContactEntity): Result<Unit> =
         withContext(Dispatchers.IO) {
-            val uid = auth.currentUser?.uid ?: return@withContext Result.success(Unit)
+            val uid = auth?.currentUser?.uid ?: return@withContext Result.success(Unit)
             val docId = contactDocKey(contact.phone, contact.name)
             val path = "users/$uid/trusted_contacts/$docId"
             return@withContext try {
@@ -123,7 +127,7 @@ class FirestoreCircleAndAiSyncRepository(private val db: FirebaseFirestore) {
 
     suspend fun fetchCloudTrustedContacts(): Result<List<TrustedContactEntity>> =
         withContext(Dispatchers.IO) {
-            val uid = auth.currentUser?.uid ?: return@withContext Result.success(emptyList())
+            val uid = auth?.currentUser?.uid ?: return@withContext Result.success(emptyList())
             val path = "users/$uid/trusted_contacts"
             return@withContext try {
                 val snap = db.collection("users").document(uid)
@@ -155,7 +159,7 @@ class FirestoreCircleAndAiSyncRepository(private val db: FirebaseFirestore) {
 
     suspend fun syncPushAiSafetyState(snapshot: AiLearningStateSnapshot): Result<Unit> =
         withContext(Dispatchers.IO) {
-            val uid = auth.currentUser?.uid ?: return@withContext Result.success(Unit)
+            val uid = auth?.currentUser?.uid ?: return@withContext Result.success(Unit)
             val path = "users/$uid/ai_safety_state/profile"
             return@withContext try {
                 val payload = mapOf(
@@ -183,7 +187,7 @@ class FirestoreCircleAndAiSyncRepository(private val db: FirebaseFirestore) {
 
     suspend fun fetchCloudAiSafetyState(): Result<AiLearningStateSnapshot?> =
         withContext(Dispatchers.IO) {
-            val uid = auth.currentUser?.uid ?: return@withContext Result.success(null)
+            val uid = auth?.currentUser?.uid ?: return@withContext Result.success(null)
             val path = "users/$uid/ai_safety_state/profile"
             return@withContext try {
                 val snap = db.collection("users").document(uid)

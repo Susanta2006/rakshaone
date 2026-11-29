@@ -77,7 +77,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.content.ContextCompat
+import com.example.ui.AppStartupState
 import com.example.ui.MainViewModel
 import com.example.ui.components.AppGuideDialog
 import com.example.ui.components.DeveloperInfoDialog
@@ -124,17 +128,32 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Step 1: Configure Firebase App Check with launch intent before UI or Firebase operations
-        configureAppCheck(this, intent)
-        com.example.util.StorageWardenManager.schedulePeriodicCleanup(this)
+        // Step 1: Safely configure Firebase App Check & WorkManager before Compose UI spins up
+        runCatching { configureAppCheck(this, intent) }
+        runCatching { com.example.util.StorageWardenManager.schedulePeriodicCleanup(this) }
         enableEdgeToEdge()
-        viewModel.handleDeepLinkUri(
-            uri = intent?.data,
-            guardianDispatchId = intent?.getStringExtra(GuardianHighAlertNotifier.EXTRA_GUARDIAN_DISPATCH_ID)
-        )
+        runCatching {
+            viewModel.handleDeepLinkUri(
+                uri = intent?.data,
+                guardianDispatchId = intent?.getStringExtra(GuardianHighAlertNotifier.EXTRA_GUARDIAN_DISPATCH_ID)
+            )
+        }
         setContent {
             MyApplicationTheme {
-                RakshaOneApp(viewModel)
+                val startupState by viewModel.startupState.collectAsStateWithLifecycle()
+                when (val state = startupState) {
+                    is AppStartupState.Initializing -> RakshaStartupLoadingScreen()
+                    is AppStartupState.Error -> RakshaStartupErrorScreen(
+                        message = state.message,
+                        onRetry = { viewModel.retryInitialization() }
+                    )
+                    is AppStartupState.Ready -> {
+                        LaunchedEffect(Unit) {
+                            viewModel.syncLockscreenVolumeSosService()
+                        }
+                        RakshaOneApp(viewModel)
+                    }
+                }
             }
         }
     }
@@ -142,15 +161,20 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         try {
-            registerReceiver(headsetUnplugReceiver, IntentFilter(Intent.ACTION_HEADSET_PLUG))
-        } catch (_: Exception) {}
+            ContextCompat.registerReceiver(
+                this,
+                headsetUnplugReceiver,
+                IntentFilter(Intent.ACTION_HEADSET_PLUG),
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        } catch (_: Throwable) {}
     }
 
     override fun onStop() {
         super.onStop()
         try {
             unregisterReceiver(headsetUnplugReceiver)
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
@@ -173,17 +197,118 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        viewModel.handleDeepLinkUri(
-            uri = intent.data,
-            guardianDispatchId = intent.getStringExtra(GuardianHighAlertNotifier.EXTRA_GUARDIAN_DISPATCH_ID)
-        )
+        runCatching {
+            viewModel.handleDeepLinkUri(
+                uri = intent.data,
+                guardianDispatchId = intent.getStringExtra(GuardianHighAlertNotifier.EXTRA_GUARDIAN_DISPATCH_ID)
+            )
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        viewModel.refreshBatteryOptimizationStatus()
-        viewModel.refreshBluetoothMeshState()
-        viewModel.syncLockscreenVolumeSosService()
+        runCatching {
+            viewModel.refreshBatteryOptimizationStatus()
+            viewModel.refreshBluetoothMeshState()
+            if (viewModel.startupState.value is AppStartupState.Ready) {
+                viewModel.syncLockscreenVolumeSosService()
+            }
+        }
+    }
+}
+
+@Composable
+private fun RakshaStartupLoadingScreen() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(EmergencyRed),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Shield,
+                    contentDescription = "RakshaOne Shield",
+                    tint = Color.White,
+                    modifier = Modifier.size(40.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+            Text(
+                text = "RakshaOne",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Black,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Preparing encrypted safety vault & sensors...",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+            CircularProgressIndicator(
+                color = EmergencyRed,
+                modifier = Modifier.testTag("startup_loading_indicator")
+            )
+        }
+    }
+}
+
+@Composable
+private fun RakshaStartupErrorScreen(
+    message: String,
+    onRetry: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.ReportProblem,
+                contentDescription = "Startup Recovery",
+                tint = EmergencyRed,
+                modifier = Modifier.size(52.dp)
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Safety Vault Initialization Issue",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+            Button(
+                onClick = onRetry,
+                modifier = Modifier.testTag("startup_retry_button")
+            ) {
+                Text("Retry Initialization", fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 

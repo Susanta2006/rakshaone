@@ -42,8 +42,11 @@ object AppCheckRuntimeState {
 
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+        if (!FirebaseSafeProvider.ensureFirebaseInitialized(context)) {
+            AppCheckRuntimeState.activeMode = AppCheckActiveMode.DEBUG_FALLBACK_UNREGISTERED
+            AppCheckRuntimeState.lastTokenError = FirebaseSafeProvider.lastInitError
+            Log.w(TAG, "Skipping App Check setup: FirebaseApp not initialized.")
+            return
         }
 
         val siteKey = resolveRecaptchaSiteKey(context)
@@ -115,16 +118,16 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 AppCheckRuntimeState.lastTokenError = ex.localizedMessage
                 Log.w(TAG, "App Check pre-warm warning (${AppCheckRuntimeState.activeMode}): ${ex.localizedMessage}")
             }
-    } catch (e: Exception) {
-        AppCheckRuntimeState.lastTokenError = e.localizedMessage
-        Log.e(TAG, "Failed to initialize Firebase App Check", e)
+    } catch (t: Throwable) {
+        AppCheckRuntimeState.lastTokenError = t.localizedMessage ?: t.javaClass.simpleName
+        Log.e(TAG, "Failed to initialize Firebase App Check", t)
     }
 }
 
 fun saveCustomAppCheckDebugToken(context: Context, token: String): Boolean {
     return try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+        if (!FirebaseSafeProvider.ensureFirebaseInitialized(context)) {
+            return false
         }
         val cleaned = token.trim()
         val persistenceKey = FirebaseApp.getInstance().persistenceKey
@@ -150,8 +153,8 @@ fun saveCustomAppCheckDebugToken(context: Context, token: String): Boolean {
         }
         AppCheckRuntimeState.lastTokenError = null
         true
-    } catch (e: Exception) {
-        Log.e(TAG, "Failed saving custom App Check debug token", e)
+    } catch (t: Throwable) {
+        Log.e(TAG, "Failed saving custom App Check debug token", t)
         false
     }
 }

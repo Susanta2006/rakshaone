@@ -73,7 +73,7 @@ object GuardianHighAlertNotifier {
             }
 
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_raksha_notification)
                 .setContentTitle("HIGH ALERT: $sender ($alertLabel)")
                 .setContentText("$locationLine • Battery ${dispatch.batteryPercent}% • Tap for live audio, video & map")
                 .setStyle(
