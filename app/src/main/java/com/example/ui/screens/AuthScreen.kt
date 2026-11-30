@@ -39,16 +39,22 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Bloodtype
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +64,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -98,9 +106,15 @@ fun AuthScreen(
     val userProfile by viewModel.userProfile.collectAsState()
 
     var isRegisterMode by rememberSaveable { mutableStateOf(false) }
+    var emailInput by rememberSaveable(userProfile) { mutableStateOf(userProfile?.email ?: "") }
+    var passwordInput by rememberSaveable { mutableStateOf("") }
+    var nameInput by rememberSaveable(userProfile) { mutableStateOf(userProfile?.name ?: "") }
+    var isPasswordVisible by rememberSaveable { mutableStateOf(false) }
     var phoneInput by rememberSaveable(userProfile) { mutableStateOf(userProfile?.phone ?: "") }
     var bloodGroupInput by rememberSaveable(userProfile) { mutableStateOf(userProfile?.bloodGroup ?: "") }
-    var phoneValidationError by rememberSaveable { mutableStateOf<String?>(null) }
+    var formValidationError by rememberSaveable { mutableStateOf<String?>(null) }
+    var showForgotPasswordDialog by rememberSaveable { mutableStateOf(false) }
+    var forgotPasswordEmail by rememberSaveable { mutableStateOf("") }
 
     val authPhoneHintLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
@@ -110,18 +124,66 @@ fun AuthScreen(
                 val hintPhone = Identity.getSignInClient(context).getPhoneNumberFromIntent(res.data)
                 if (hintPhone.isNotBlank()) {
                     phoneInput = hintPhone
-                    phoneValidationError = null
+                    formValidationError = null
                 }
             }
         }
     }
 
     val isLoading = authState is AuthState.Loading
-    val errorMessage = phoneValidationError ?: (authState as? AuthState.Error)?.message
+    val errorMessage = formValidationError ?: (authState as? AuthState.Error)?.message
 
     BackHandler {
         viewModel.clearAuthError()
         onContinueOffline()
+    }
+
+    if (showForgotPasswordDialog) {
+        AlertDialog(
+            onDismissRequest = { showForgotPasswordDialog = false },
+            title = { Text("Reset Password", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Enter your registered Email ID to receive a secure Firebase password reset link:",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = forgotPasswordEmail,
+                        onValueChange = { forgotPasswordEmail = it },
+                        label = { Text("Registered Email") },
+                        placeholder = { Text("you@example.com") },
+                        leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("forgot_password_email_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clean = forgotPasswordEmail.trim()
+                        if (clean.contains("@") && clean.contains(".")) {
+                            viewModel.sendPasswordResetEmail(clean)
+                            showForgotPasswordDialog = false
+                        } else {
+                            formValidationError = "Please enter a valid email address to reset password."
+                        }
+                    },
+                    modifier = Modifier.testTag("send_password_reset_button")
+                ) {
+                    Text("Send Reset Link")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showForgotPasswordDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     val accentGlow = if (isRegisterMode) SafetyTeal else PoliceBlue
@@ -236,9 +298,9 @@ fun AuthScreen(
 
             Text(
                 text = if (isRegisterMode) {
-                    "Link your Google account to create your verified emergency identity and sync your medical profile."
+                    "Create your account with Email ID or Google to activate real-time emergency dispatch and cloud backup."
                 } else {
-                    "Sign in with Google to restore your verified RakshaOne profile, or stay in Guest Offline Vault mode."
+                    "Sign in with your Email ID or Google account to restore your verified RakshaOne safety profile."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -266,6 +328,7 @@ fun AuthScreen(
                         selected = !isRegisterMode,
                         onClick = {
                             isRegisterMode = false
+                            formValidationError = null
                             viewModel.clearAuthError()
                         },
                         modifier = Modifier
@@ -278,6 +341,7 @@ fun AuthScreen(
                         selected = isRegisterMode,
                         onClick = {
                             isRegisterMode = true
+                            formValidationError = null
                             viewModel.clearAuthError()
                         },
                         modifier = Modifier
@@ -303,27 +367,110 @@ fun AuthScreen(
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (isRegisterMode) "Create Account with Email" else "Sign In with Email",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isRegisterMode) SafetyTeal else PoliceBlue
+                    )
+
+                    // Optional Display Name in Register Mode
+                    AnimatedVisibility(
+                        visible = isRegisterMode,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        OutlinedTextField(
+                            value = nameInput,
+                            onValueChange = { nameInput = it },
+                            label = { Text("Full Name (Optional)") },
+                            placeholder = { Text("e.g. Rahul Sharma") },
+                            leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("register_name_input")
+                        )
+                    }
+
+                    // Email Address Input (Required)
+                    OutlinedTextField(
+                        value = emailInput,
+                        onValueChange = {
+                            emailInput = it
+                            formValidationError = null
+                        },
+                        label = { Text("Email ID *") },
+                        placeholder = { Text("you@example.com") },
+                        leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("auth_email_input")
+                    )
+
+                    // Password Input (Required)
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = {
+                            passwordInput = it
+                            formValidationError = null
+                        },
+                        label = { Text("Password * (Min 6 characters)") },
+                        placeholder = { Text("Enter your password") },
+                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = { isPasswordVisible = !isPasswordVisible }) {
+                                Icon(
+                                    imageVector = if (isPasswordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                    contentDescription = if (isPasswordVisible) "Hide password" else "Show password"
+                                )
+                            }
+                        },
+                        visualTransformation = if (isPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("auth_password_input")
+                    )
+
+                    // Forgot Password option (Sign In mode)
+                    if (!isRegisterMode) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    forgotPasswordEmail = emailInput.trim()
+                                    showForgotPasswordDialog = true
+                                },
+                                modifier = Modifier.testTag("forgot_password_button")
+                            ) {
+                                Text("Forgot Password?", fontSize = 12.sp, color = PoliceBlue)
+                            }
+                        }
+                    }
+
+                    // Unique Phone Number Input (Required for emergency alert mapping)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "Unique RakshaOne Phone ID (Required)",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isRegisterMode) SafetyTeal else PoliceBlue
+                            text = if (isRegisterMode) "Unique RakshaOne Phone ID *" else "Mobile Number (For direct push ID sync)",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         OutlinedTextField(
                             value = phoneInput,
                             onValueChange = {
                                 phoneInput = it
                                 if (PhoneNormalizer.isValidPhoneNumber(it)) {
-                                    phoneValidationError = null
+                                    formValidationError = null
                                 }
                             },
-                            label = { Text("Mobile Number *") },
-                            placeholder = { Text("With country code e.g. +91...") },
-                            supportingText = {
-                                Text("Used as your unique ID so trusted contacts receive direct in-app high alerts")
-                            },
-                            isError = phoneValidationError != null,
+                            placeholder = { Text("+919876543210 (Country code included)") },
                             leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
                             trailingIcon = {
                                 TextButton(
@@ -336,7 +483,7 @@ fun AuthScreen(
                                                 }
                                             }
                                             .addOnFailureListener {
-                                                phoneValidationError = "SIM hint unavailable on this device — enter your number manually."
+                                                formValidationError = "SIM hint unavailable — enter your number manually."
                                             }
                                     }
                                 ) {
@@ -349,44 +496,23 @@ fun AuthScreen(
                                 .fillMaxWidth()
                                 .testTag("register_phone_input")
                         )
-
-                        AnimatedVisibility(
-                            visible = isRegisterMode,
-                            enter = fadeIn(),
-                            exit = fadeOut()
-                        ) {
-                            OutlinedTextField(
-                                value = bloodGroupInput,
-                                onValueChange = { bloodGroupInput = it },
-                                label = { Text("Blood Group (Optional)") },
-                                placeholder = { Text("e.g. O+, A-, AB+") },
-                                leadingIcon = { Icon(Icons.Default.Bloodtype, contentDescription = null) },
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("register_blood_group_input")
-                            )
-                        }
                     }
 
-                    if (!isRegisterMode) {
-                        BenefitRow(
-                            icon = Icons.Default.VerifiedUser,
-                            tint = PoliceBlue,
-                            title = "Phone Number = Unique RakshaOne ID",
-                            subtitle = "Contacts who have RakshaOne receive direct in-app push alerts + live Front/Rear evidence."
-                        )
-                        BenefitRow(
-                            icon = Icons.Default.CloudDone,
-                            tint = SafetyTeal,
-                            title = "Zero-Deploy Real-Time Sync",
-                            subtitle = "Safety profile, medical ID & high alerts sync directly without external servers."
-                        )
-                        BenefitRow(
-                            icon = Icons.Default.CheckCircle,
-                            tint = EmergencyRed,
-                            title = "WhatsApp, SMS & Bluetooth Hex Rescue",
-                            subtitle = "Shares evidence only with Trusted Contacts and nearby peer-verified citizens."
+                    AnimatedVisibility(
+                        visible = isRegisterMode,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        OutlinedTextField(
+                            value = bloodGroupInput,
+                            onValueChange = { bloodGroupInput = it },
+                            label = { Text("Blood Group (Optional)") },
+                            placeholder = { Text("e.g. O+, A-, AB+") },
+                            leadingIcon = { Icon(Icons.Default.Bloodtype, contentDescription = null) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("register_blood_group_input")
                         )
                     }
 
@@ -407,19 +533,42 @@ fun AuthScreen(
                         }
                     }
 
+                    // Primary Button: Email Sign In or Email Registration
                     Button(
                         onClick = {
-                            if (!PhoneNormalizer.isValidPhoneNumber(phoneInput)) {
-                                phoneValidationError = "Enter a valid 10+ digit mobile number — used as your unique RakshaOne ID."
+                            val cleanEmail = emailInput.trim()
+                            if (cleanEmail.isEmpty() || !cleanEmail.contains("@") || !cleanEmail.contains(".")) {
+                                formValidationError = "Enter a valid Email ID (e.g. you@example.com)."
                                 return@Button
                             }
-                            phoneValidationError = null
-                            viewModel.signInOrRegisterWithGoogle(
-                                activityContext = context,
-                                pendingPhone = phoneInput,
-                                pendingBloodGroup = if (isRegisterMode) bloodGroupInput else "",
-                                onSuccess = onAuthSuccess
-                            )
+                            if (passwordInput.length < 6) {
+                                formValidationError = "Password must be at least 6 characters."
+                                return@Button
+                            }
+                            if (isRegisterMode && phoneInput.isNotBlank() && !PhoneNormalizer.isValidPhoneNumber(phoneInput)) {
+                                formValidationError = "Enter a valid 10+ digit mobile number for your RakshaOne ID."
+                                return@Button
+                            }
+                            formValidationError = null
+
+                            if (isRegisterMode) {
+                                viewModel.registerWithEmail(
+                                    email = cleanEmail,
+                                    password = passwordInput,
+                                    displayName = nameInput,
+                                    pendingPhone = phoneInput,
+                                    pendingBloodGroup = bloodGroupInput,
+                                    onSuccess = onAuthSuccess
+                                )
+                            } else {
+                                viewModel.signInWithEmail(
+                                    email = cleanEmail,
+                                    password = passwordInput,
+                                    pendingPhone = phoneInput,
+                                    pendingBloodGroup = bloodGroupInput,
+                                    onSuccess = onAuthSuccess
+                                )
+                            }
                         },
                         enabled = !isLoading,
                         shape = RoundedCornerShape(12.dp),
@@ -431,7 +580,7 @@ fun AuthScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .minimumInteractiveComponentSize()
-                            .testTag("google_auth_primary_button")
+                            .testTag("email_auth_primary_button")
                     ) {
                         if (isLoading) {
                             CircularProgressIndicator(
@@ -441,28 +590,54 @@ fun AuthScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = "Connecting Google Account...",
+                                text = if (isRegisterMode) "Creating Account..." else "Signing In...",
                                 fontWeight = FontWeight.Bold
                             )
                         } else {
                             Icon(
-                                imageVector = if (isRegisterMode) Icons.Default.PersonAdd else Icons.Default.AccountCircle,
+                                imageVector = if (isRegisterMode) Icons.Default.PersonAdd else Icons.Default.Email,
                                 contentDescription = null,
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = if (isRegisterMode) "Register with Google" else "Sign in with Google",
+                                text = if (isRegisterMode) "Register with Email ID" else "Sign In with Email ID",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp
                             )
                         }
                     }
 
+                    // Divider: OR CONTINUE WITH
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        HorizontalDivider(modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
+                        Text(
+                            text = "  OR CONTINUE WITH  ",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        HorizontalDivider(modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+
+                    // Secondary Option: Google Sign-In
                     OutlinedButton(
                         onClick = {
-                            viewModel.clearAuthError()
-                            onContinueOffline()
+                            if (isRegisterMode && phoneInput.isNotBlank() && !PhoneNormalizer.isValidPhoneNumber(phoneInput)) {
+                                formValidationError = "Enter a valid 10+ digit mobile number for your RakshaOne ID."
+                                return@OutlinedButton
+                            }
+                            formValidationError = null
+                            viewModel.signInOrRegisterWithGoogle(
+                                activityContext = context,
+                                pendingPhone = phoneInput,
+                                pendingBloodGroup = if (isRegisterMode) bloodGroupInput else "",
+                                onSuccess = onAuthSuccess
+                            )
                         },
                         enabled = !isLoading,
                         shape = RoundedCornerShape(12.dp),
@@ -470,12 +645,39 @@ fun AuthScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .minimumInteractiveComponentSize()
+                            .testTag("google_auth_primary_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AccountCircle,
+                            contentDescription = null,
+                            tint = PoliceBlue,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = if (isRegisterMode) "Continue with Google" else "Sign in with Google",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                    }
+
+                    // Tertiary Option: Guest Offline Vault
+                    TextButton(
+                        onClick = {
+                            viewModel.clearAuthError()
+                            onContinueOffline()
+                        },
+                        enabled = !isLoading,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
                             .testTag("continue_guest_offline_button")
                     ) {
                         Text(
                             text = "Continue in Guest Offline Vault",
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }

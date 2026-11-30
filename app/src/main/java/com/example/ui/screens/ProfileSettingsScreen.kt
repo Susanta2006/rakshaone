@@ -311,7 +311,7 @@ fun ProfileSettingsScreen(
                             }
                         } else {
                             Text(
-                                text = "Guest Offline Vault is active. Sign in or register with your Google account to verify your identity and sync your medical safety profile.",
+                                text = "Guest Offline Vault is active. Sign in or register with your Email ID or Google account to verify your identity and sync your medical safety profile.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -324,7 +324,7 @@ fun ProfileSettingsScreen(
                             ) {
                                 Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Sign In / Register with Google", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text("Sign In / Register Account", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

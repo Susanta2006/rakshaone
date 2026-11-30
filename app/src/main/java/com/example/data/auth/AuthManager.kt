@@ -247,6 +247,156 @@ class AuthManager(private val context: Context) {
         }
     }
 
+    /**
+     * Sign in with Email ID and Password via Firebase Authentication.
+     */
+    suspend fun signInWithEmail(email: String, password: String): Result<FirebaseUser> = withContext(Dispatchers.IO) {
+        if (!isFirebaseConfigured()) {
+            val msg = "Firebase Authentication is not configured; Guest Offline Vault remains active."
+            _authState.value = AuthState.Error(msg)
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        val firebaseAuth = getAuthOrNull()
+        if (firebaseAuth == null) {
+            val msg = "Firebase Authentication client unavailable on this device."
+            _authState.value = AuthState.Error(msg)
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        val cleanEmail = email.trim()
+        if (cleanEmail.isEmpty() || !cleanEmail.contains("@")) {
+            val msg = "Please enter a valid email address."
+            _authState.value = AuthState.Error(msg)
+            return@withContext Result.failure(IllegalArgumentException(msg))
+        }
+        if (password.length < 6) {
+            val msg = "Password must be at least 6 characters."
+            _authState.value = AuthState.Error(msg)
+            return@withContext Result.failure(IllegalArgumentException(msg))
+        }
+
+        _authState.value = AuthState.Loading
+        try {
+            val authResult = firebaseAuth.signInWithEmailAndPassword(cleanEmail, password).await()
+            val user = authResult.user ?: throw IllegalStateException("Email sign-in returned null user")
+            _currentUser.value = user
+            _authState.value = AuthState.Authenticated(user)
+            Result.success(user)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(tag, "Email sign-in failed", e)
+            val raw = e.localizedMessage.orEmpty()
+            val msg = when {
+                raw.contains("FirebaseAuthInvalidUserException", ignoreCase = true) ||
+                raw.contains("user-not-found", ignoreCase = true) ||
+                raw.contains("no user record", ignoreCase = true) ->
+                    "No account found with this email. Please switch to Register."
+                raw.contains("FirebaseAuthInvalidCredentialsException", ignoreCase = true) ||
+                raw.contains("wrong-password", ignoreCase = true) ||
+                raw.contains("password is invalid", ignoreCase = true) ->
+                    "Incorrect password. Please verify and try again, or reset password."
+                raw.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ||
+                raw.contains("operation-not-allowed", ignoreCase = true) ||
+                raw.contains("sign-in provider is disabled", ignoreCase = true) ->
+                    "Email/Password sign-in provider is not enabled in Firebase Console (Authentication > Sign-in method). Use Google Sign-In or enable Email/Password."
+                raw.isNotBlank() -> raw
+                else -> "Email sign-in failed. Please verify credentials and network connection."
+            }
+            _authState.value = AuthState.Error(msg)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Register a new user account with Email ID and Password via Firebase Authentication.
+     */
+    suspend fun registerWithEmail(
+        email: String,
+        password: String,
+        displayName: String = ""
+    ): Result<FirebaseUser> = withContext(Dispatchers.IO) {
+        if (!isFirebaseConfigured()) {
+            val msg = "Firebase Authentication is not configured; Guest Offline Vault remains active."
+            _authState.value = AuthState.Error(msg)
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        val firebaseAuth = getAuthOrNull()
+        if (firebaseAuth == null) {
+            val msg = "Firebase Authentication client unavailable on this device."
+            _authState.value = AuthState.Error(msg)
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        val cleanEmail = email.trim()
+        if (cleanEmail.isEmpty() || !cleanEmail.contains("@")) {
+            val msg = "Please enter a valid email address."
+            _authState.value = AuthState.Error(msg)
+            return@withContext Result.failure(IllegalArgumentException(msg))
+        }
+        if (password.length < 6) {
+            val msg = "Password must be at least 6 characters."
+            _authState.value = AuthState.Error(msg)
+            return@withContext Result.failure(IllegalArgumentException(msg))
+        }
+
+        _authState.value = AuthState.Loading
+        try {
+            val authResult = firebaseAuth.createUserWithEmailAndPassword(cleanEmail, password).await()
+            val user = authResult.user ?: throw IllegalStateException("Registration returned null user")
+            val cleanName = displayName.trim()
+            if (cleanName.isNotEmpty()) {
+                try {
+                    val profileUpdates = com.google.firebase.auth.UserProfileChangeRequest.Builder()
+                        .setDisplayName(cleanName)
+                        .build()
+                    user.updateProfile(profileUpdates).await()
+                } catch (pe: Exception) {
+                    Log.w(tag, "Failed to set display name on new user: ${pe.message}")
+                }
+            }
+            _currentUser.value = user
+            _authState.value = AuthState.Authenticated(user)
+            Result.success(user)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(tag, "Email registration failed", e)
+            val raw = e.localizedMessage.orEmpty()
+            val msg = when {
+                raw.contains("FirebaseAuthUserCollisionException", ignoreCase = true) ||
+                raw.contains("email-already-in-use", ignoreCase = true) ||
+                raw.contains("email address is already in use", ignoreCase = true) ->
+                    "This email is already registered. Please switch to Sign In."
+                raw.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ||
+                raw.contains("operation-not-allowed", ignoreCase = true) ||
+                raw.contains("sign-in provider is disabled", ignoreCase = true) ->
+                    "Email/Password sign-in provider is not enabled in Firebase Console (Authentication > Sign-in method). Use Google Sign-In or enable Email/Password."
+                raw.isNotBlank() -> raw
+                else -> "Registration failed. Please check your network connection and try again."
+            }
+            _authState.value = AuthState.Error(msg)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Sends a password reset email via Firebase Authentication.
+     */
+    suspend fun sendPasswordReset(email: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanEmail = email.trim()
+        if (cleanEmail.isEmpty() || !cleanEmail.contains("@")) {
+            return@withContext Result.failure(IllegalArgumentException("Please enter a valid email address."))
+        }
+        val firebaseAuth = getAuthOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("Firebase unavailable on this device."))
+        try {
+            firebaseAuth.sendPasswordResetEmail(cleanEmail).await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e(tag, "Password reset failed for $cleanEmail: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
     fun clearAuthError() {
         if (_authState.value is AuthState.Error) {
             _authState.value = if (_currentUser.value != null) {

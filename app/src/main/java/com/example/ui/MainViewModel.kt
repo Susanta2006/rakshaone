@@ -1703,6 +1703,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun syncProfileOnAuthSuccess(
+        signedInUser: FirebaseUser,
+        pendingName: String = "",
+        pendingPhone: String = "",
+        pendingBloodGroup: String = "",
+        onSuccess: () -> Unit = {}
+    ) {
+        val existingLocal = repository.database.userDao().getUserProfileOnce() ?: UserProfileEntity()
+        val updatedLocal = existingLocal.copy(
+            name = pendingName.trim().ifBlank { existingLocal.name.ifBlank { signedInUser.displayName.orEmpty() } },
+            email = existingLocal.email.ifBlank { signedInUser.email.orEmpty() },
+            phone = pendingPhone.trim().ifBlank { existingLocal.phone },
+            bloodGroup = pendingBloodGroup.trim().ifBlank { existingLocal.bloodGroup }
+        )
+        repository.saveUserProfile(updatedLocal)
+        var syncWarning: String? = null
+        if (authManager.isFirebaseConfigured()) {
+            val upsertRes = firestoreProfileRepository.upsertProfile(
+                profile = updatedLocal,
+                authDisplayName = updatedLocal.name.ifBlank { signedInUser.displayName },
+                authEmail = signedInUser.email
+            )
+            upsertRes.onFailure { err ->
+                syncWarning = err.localizedMessage ?: "Cloud write failed"
+            }
+            repository.syncWithCloudOnSignIn()
+            val citizenSyncRes = repository.goodCitizenManager.hydrateFromCloudAndSync(
+                updatedLocal.name.ifBlank { signedInUser.displayName }
+            )
+            if (syncWarning == null) {
+                citizenSyncRes.onFailure { err ->
+                    syncWarning = err.localizedMessage ?: "Citizen profile sync failed"
+                }
+            }
+        }
+        val identityLabel = signedInUser.email ?: signedInUser.displayName ?: "Verified User"
+        if (syncWarning != null) {
+            _statusEvents.tryEmit("Signed in as $identityLabel (Cloud sync warning: $syncWarning)")
+        } else {
+            _statusEvents.tryEmit("Signed in as $identityLabel • Synced to Firestore")
+        }
+        onSuccess()
+    }
+
     fun signInOrRegisterWithGoogle(
         activityContext: Context,
         pendingPhone: String = "",
@@ -1713,39 +1757,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = authManager.signInWithGoogle(activityContext)
             val signedInUser = result.getOrNull()
             if (signedInUser != null) {
-                val existingLocal = repository.database.userDao().getUserProfileOnce() ?: UserProfileEntity()
-                val updatedLocal = existingLocal.copy(
-                    name = existingLocal.name.ifBlank { signedInUser.displayName.orEmpty() },
-                    email = existingLocal.email.ifBlank { signedInUser.email.orEmpty() },
-                    phone = pendingPhone.trim().ifBlank { existingLocal.phone },
-                    bloodGroup = pendingBloodGroup.trim().ifBlank { existingLocal.bloodGroup }
+                syncProfileOnAuthSuccess(
+                    signedInUser = signedInUser,
+                    pendingPhone = pendingPhone,
+                    pendingBloodGroup = pendingBloodGroup,
+                    onSuccess = onSuccess
                 )
-                repository.saveUserProfile(updatedLocal)
-                var syncWarning: String? = null
-                if (authManager.isFirebaseConfigured()) {
-                    val upsertRes = firestoreProfileRepository.upsertProfile(
-                        profile = updatedLocal,
-                        authDisplayName = signedInUser.displayName,
-                        authEmail = signedInUser.email
-                    )
-                    upsertRes.onFailure { err ->
-                        syncWarning = err.localizedMessage ?: "Cloud write failed"
-                    }
-                    repository.syncWithCloudOnSignIn()
-                    val citizenSyncRes = repository.goodCitizenManager.hydrateFromCloudAndSync(signedInUser.displayName)
-                    if (syncWarning == null) {
-                        citizenSyncRes.onFailure { err ->
-                            syncWarning = err.localizedMessage ?: "Citizen profile sync failed"
-                        }
-                    }
-                }
-                val identityLabel = signedInUser.email ?: signedInUser.displayName ?: "Verified User"
-                if (syncWarning != null) {
-                    _statusEvents.tryEmit("Signed in as $identityLabel (Cloud sync warning: $syncWarning)")
-                } else {
-                    _statusEvents.tryEmit("Signed in as $identityLabel • Synced to Firestore")
-                }
-                onSuccess()
+            }
+        }
+    }
+
+    fun signInWithEmail(
+        email: String,
+        password: String,
+        pendingPhone: String = "",
+        pendingBloodGroup: String = "",
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = authManager.signInWithEmail(email, password)
+            val signedInUser = result.getOrNull()
+            if (signedInUser != null) {
+                syncProfileOnAuthSuccess(
+                    signedInUser = signedInUser,
+                    pendingPhone = pendingPhone,
+                    pendingBloodGroup = pendingBloodGroup,
+                    onSuccess = onSuccess
+                )
+            }
+        }
+    }
+
+    fun registerWithEmail(
+        email: String,
+        password: String,
+        displayName: String = "",
+        pendingPhone: String = "",
+        pendingBloodGroup: String = "",
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = authManager.registerWithEmail(email, password, displayName)
+            val signedInUser = result.getOrNull()
+            if (signedInUser != null) {
+                syncProfileOnAuthSuccess(
+                    signedInUser = signedInUser,
+                    pendingName = displayName,
+                    pendingPhone = pendingPhone,
+                    pendingBloodGroup = pendingBloodGroup,
+                    onSuccess = onSuccess
+                )
+            }
+        }
+    }
+
+    fun sendPasswordResetEmail(email: String) {
+        viewModelScope.launch {
+            val res = authManager.sendPasswordReset(email)
+            if (res.isSuccess) {
+                _statusEvents.tryEmit("Password reset email sent to $email. Please check your inbox.")
+            } else {
+                val err = res.exceptionOrNull()?.localizedMessage ?: "Failed to send reset email"
+                _statusEvents.tryEmit("Password reset error: $err")
             }
         }
     }

@@ -1585,6 +1585,22 @@ class ExampleRobolectricTest {
     assertEquals(15, profile.trustScore)
     assertEquals("3210", profile.docLastFourHint)
   }
+
+  @Test
+  fun `AuthManager validates email format and password length strictly`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val authManager = com.example.data.auth.AuthManager(context)
+
+    // Invalid email check
+    val badEmailResult = authManager.signInWithEmail("invalidemail", "password123")
+    assertTrue(badEmailResult.isFailure)
+    assertTrue(authManager.authState.value is com.example.data.auth.AuthState.Error)
+
+    // Short password check
+    val shortPassResult = authManager.registerWithEmail("user@example.com", "123")
+    assertTrue(shortPassResult.isFailure)
+    assertTrue((authManager.authState.value as com.example.data.auth.AuthState.Error).message.contains("6 characters"))
+  }
 }
 
 
