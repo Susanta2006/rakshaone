@@ -41,6 +41,8 @@ data class CloudCitizenProfile(
     @DocumentId val id: String = "",
     val uid: String = "",
     val displayName: String = "",
+    val isPhoneVerified: Boolean = false,
+    val verifiedPhone: String = "",
     val verificationStatus: String = CitizenVerificationStatus.UNVERIFIED.name,
     val verificationDocType: String = "",
     val docLastFourHint: String = "",
@@ -95,42 +97,111 @@ class FirestoreRiskAndRescueRepository(private val dbProvider: () -> FirebaseFir
     private val db: FirebaseFirestore
         get() = dbProvider() ?: throw IllegalStateException("Cloud database unavailable; offline vault active.")
 
-    private val auth get() = Firebase.auth
+    private val auth get() = FirebaseSafeProvider.getAuthOrNull()
 
     private fun currentUidOrNull(): String? = try {
-        auth.currentUser?.uid
+        auth?.currentUser?.uid
     } catch (_: Throwable) {
         null
     }
 
-    suspend fun syncCitizenProfile(profile: GoodCitizenProfile): Result<Unit> {
+    suspend fun getMyCitizenProfile(): Result<CloudCitizenProfile?> {
+        val uid = currentUidOrNull() ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "citizens/$uid"
+        return try {
+            val snap = db.collection("citizens").document(uid).get().await()
+            val model = if (snap.exists()) {
+                snap.toObject(
+                    CloudCitizenProfile::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+            } else {
+                null
+            }
+            Result.success(model)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncCitizenProfile(
+        profile: GoodCitizenProfile,
+        verifiedPhone: String = ""
+    ): Result<Unit> {
         val uid = currentUidOrNull() ?: return Result.failure(IllegalStateException("Not signed in"))
         val path = "citizens/$uid"
         return try {
             val docRef = db.collection("citizens").document(uid)
             val existing = docRef.get().await()
-            val payload = mutableMapOf<String, Any?>(
-                "uid" to uid,
-                "displayName" to profile.displayName.trim().take(100),
-                "verificationDocType" to profile.verificationDocType.trim().take(60),
-                "docLastFourHint" to profile.docLastFourHint.trim().take(8),
-                "isVolunteerActive" to (profile.isVolunteerActive && profile.verificationStatus == CitizenVerificationStatus.VERIFIED),
-                "endorsementCode" to profile.endorsementCode.trim().take(24),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
+            val targetScore = profile.trustScore.coerceIn(0, 1000)
+
+            var currentServerScore: Int
+            var serverVerified: Boolean
             if (!existing.exists()) {
-                // Zero-start enforcement on initial creation
-                payload["verificationStatus"] = CitizenVerificationStatus.UNVERIFIED.name
-                payload["trustScore"] = 0
-                payload["acceptedHelpsCount"] = 0
-                payload["completedHelpsCount"] = 0
-                payload["declinedHelpsCount"] = 0
-                payload["badgeLevel"] = "Unverified Citizen"
-                payload["createdAt"] = FieldValue.serverTimestamp()
-                docRef.set(payload).await()
+                // Zero-start enforcement on initial creation per firestore.rules
+                val createPayload = mutableMapOf<String, Any?>(
+                    "uid" to uid,
+                    "displayName" to profile.displayName.trim().take(100),
+                    "isPhoneVerified" to profile.isPhoneVerified,
+                    "verifiedPhone" to verifiedPhone.trim().take(30),
+                    "verificationStatus" to if (profile.isPhoneVerified) CitizenVerificationStatus.PENDING.name else CitizenVerificationStatus.UNVERIFIED.name,
+                    "verificationDocType" to profile.verificationDocType.trim().take(60),
+                    "docLastFourHint" to profile.docLastFourHint.trim().take(8),
+                    "trustScore" to 0,
+                    "acceptedHelpsCount" to 0,
+                    "completedHelpsCount" to 0,
+                    "declinedHelpsCount" to 0,
+                    "isVolunteerActive" to false,
+                    "badgeLevel" to if (profile.isPhoneVerified) "Verified Citizen" else "Unverified Citizen",
+                    "endorsementCode" to profile.endorsementCode.trim().take(24),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(createPayload).await()
+                currentServerScore = 0
+                serverVerified = false
             } else {
-                docRef.update(payload).await()
+                currentServerScore = (existing.getLong("trustScore") ?: 0L).toInt().coerceIn(0, 1000)
+                val existingStatus = existing.getString("verificationStatus") ?: CitizenVerificationStatus.UNVERIFIED.name
+                serverVerified = existingStatus == CitizenVerificationStatus.VERIFIED.name
+                val nextAllowedStatus = when {
+                    serverVerified -> CitizenVerificationStatus.VERIFIED.name
+                    profile.isPhoneVerified || profile.verificationStatus == CitizenVerificationStatus.PENDING ->
+                        CitizenVerificationStatus.PENDING.name
+                    else -> existingStatus
+                }
+                val updatePayload = mutableMapOf<String, Any?>(
+                    "uid" to uid,
+                    "displayName" to profile.displayName.trim().take(100),
+                    "isPhoneVerified" to (profile.isPhoneVerified || (existing.getBoolean("isPhoneVerified") == true)),
+                    "verifiedPhone" to verifiedPhone.trim().take(30).ifBlank { existing.getString("verifiedPhone").orEmpty() },
+                    "verificationStatus" to nextAllowedStatus,
+                    "verificationDocType" to profile.verificationDocType.trim().take(60),
+                    "docLastFourHint" to profile.docLastFourHint.trim().take(8),
+                    "isVolunteerActive" to (profile.isVolunteerActive && serverVerified),
+                    "endorsementCode" to profile.endorsementCode.trim().take(24),
+                    "badgeLevel" to profile.badgeLevel.trim().take(60),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.update(updatePayload).await()
             }
+
+            // Advance trustScore cleanly within firestore.rules <= 25 per write bound
+            while (currentServerScore < targetScore) {
+                val nextScore = (currentServerScore + 25).coerceAtMost(targetScore)
+                docRef.update(
+                    mapOf(
+                        "uid" to uid,
+                        "trustScore" to nextScore,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                currentServerScore = nextScore
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -149,6 +220,44 @@ class FirestoreRiskAndRescueRepository(private val dbProvider: () -> FirebaseFir
         val cleanId = "VER-${uid.take(12)}-${System.currentTimeMillis() % 100000}"
         val path = "citizen_verifications/$cleanId"
         return try {
+            val citizenRef = db.collection("citizens").document(uid)
+            val existingCitizen = citizenRef.get().await()
+            if (!existingCitizen.exists()) {
+                citizenRef.set(
+                    mapOf(
+                        "uid" to uid,
+                        "verificationStatus" to CitizenVerificationStatus.PENDING.name,
+                        "verificationDocType" to docType.trim().take(60),
+                        "docLastFourHint" to lastFourHint.trim().take(8),
+                        "endorsementCode" to endorsementCode.trim().take(24),
+                        "trustScore" to 0,
+                        "acceptedHelpsCount" to 0,
+                        "completedHelpsCount" to 0,
+                        "declinedHelpsCount" to 0,
+                        "isVolunteerActive" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val currentStatus = existingCitizen.getString("verificationStatus") ?: CitizenVerificationStatus.UNVERIFIED.name
+                val targetStatus = if (currentStatus == CitizenVerificationStatus.VERIFIED.name) {
+                    CitizenVerificationStatus.VERIFIED.name
+                } else {
+                    CitizenVerificationStatus.PENDING.name
+                }
+                citizenRef.update(
+                    mapOf(
+                        "uid" to uid,
+                        "verificationStatus" to targetStatus,
+                        "verificationDocType" to docType.trim().take(60),
+                        "docLastFourHint" to lastFourHint.trim().take(8),
+                        "endorsementCode" to endorsementCode.trim().take(24),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
             val payload = mapOf(
                 "verificationId" to cleanId,
                 "ownerUid" to uid,
@@ -162,17 +271,6 @@ class FirestoreRiskAndRescueRepository(private val dbProvider: () -> FirebaseFir
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             db.collection("citizen_verifications").document(cleanId).set(payload).await()
-            db.collection("citizens").document(uid).set(
-                mapOf(
-                    "uid" to uid,
-                    "verificationStatus" to CitizenVerificationStatus.PENDING.name,
-                    "verificationDocType" to docType.trim().take(60),
-                    "docLastFourHint" to lastFourHint.trim().take(8),
-                    "endorsementCode" to endorsementCode.trim().take(24),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ),
-                com.google.firebase.firestore.SetOptions.merge()
-            ).await()
             Result.success(cleanId)
         } catch (e: CancellationException) {
             throw e
@@ -207,7 +305,7 @@ class FirestoreRiskAndRescueRepository(private val dbProvider: () -> FirebaseFir
             if (ownerUid.isBlank() || ownerUid == endorserUid) {
                 return Result.failure(SecurityException("Self-endorsement is prohibited by verification policy."))
             }
-            val endorserName = auth.currentUser?.displayName ?: "Verified Guardian"
+            val endorserName = auth?.currentUser?.displayName ?: "Verified Guardian"
             db.runBatch { batch ->
                 batch.update(
                     doc.reference,
@@ -249,25 +347,48 @@ class FirestoreRiskAndRescueRepository(private val dbProvider: () -> FirebaseFir
         val entryId = "PTS-${uid.take(8)}-${System.currentTimeMillis()}"
         val path = "points_ledger/$entryId"
         return try {
+            val citizenRef = db.collection("citizens").document(uid)
+            val existingCitizen = citizenRef.get().await()
+            if (!existingCitizen.exists()) {
+                citizenRef.set(
+                    mapOf(
+                        "uid" to uid,
+                        "verificationStatus" to CitizenVerificationStatus.UNVERIFIED.name,
+                        "trustScore" to 0,
+                        "acceptedHelpsCount" to 0,
+                        "completedHelpsCount" to 0,
+                        "declinedHelpsCount" to 0,
+                        "isVolunteerActive" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            val clampedDelta = delta.coerceIn(-50, 25)
+            val clampedBalance = balanceAfter.coerceIn(0, 1000)
             db.collection("points_ledger").document(entryId).set(
                 mapOf(
                     "entryId" to entryId,
                     "citizenUid" to uid,
-                    "delta" to delta,
-                    "balanceAfter" to balanceAfter.coerceAtLeast(0),
+                    "delta" to clampedDelta,
+                    "balanceAfter" to clampedBalance,
                     "reasonCode" to reasonCode.trim().take(60),
                     "relatedIncidentId" to (relatedIncidentId ?: ""),
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             ).await()
-            db.collection("citizens").document(uid).set(
-                mapOf(
-                    "uid" to uid,
-                    "trustScore" to balanceAfter.coerceAtLeast(0),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ),
-                com.google.firebase.firestore.SetOptions.merge()
-            ).await()
+            var serverScore = (existingCitizen.getLong("trustScore") ?: 0L).toInt().coerceIn(0, 1000)
+            while (serverScore < clampedBalance) {
+                val nextScore = (serverScore + 25).coerceAtMost(clampedBalance)
+                citizenRef.update(
+                    mapOf(
+                        "uid" to uid,
+                        "trustScore" to nextScore,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                serverScore = nextScore
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -520,7 +641,7 @@ class FirestoreRiskAndRescueRepository(private val dbProvider: () -> FirebaseFir
             )
             if (newState == HexRescueLifecycleState.RESPONDER_ACCEPTED) {
                 updates["acceptedResponderUid"] = uid
-                updates["acceptedResponderName"] = (responderName ?: auth.currentUser?.displayName ?: "Verified Citizen").take(100)
+                updates["acceptedResponderName"] = (responderName ?: auth?.currentUser?.displayName ?: "Verified Citizen").take(100)
                 if (!responderPhone.isNullOrBlank()) {
                     updates["acceptedResponderPhone"] = responderPhone.take(30)
                 }

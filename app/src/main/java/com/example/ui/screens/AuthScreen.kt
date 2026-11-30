@@ -1,7 +1,13 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import com.google.android.gms.auth.api.identity.GetPhoneNumberHintIntentRequest
+import com.google.android.gms.auth.api.identity.Identity
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -95,6 +101,20 @@ fun AuthScreen(
     var phoneInput by rememberSaveable(userProfile) { mutableStateOf(userProfile?.phone ?: "") }
     var bloodGroupInput by rememberSaveable(userProfile) { mutableStateOf(userProfile?.bloodGroup ?: "") }
     var phoneValidationError by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val authPhoneHintLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK && res.data != null) {
+            runCatching {
+                val hintPhone = Identity.getSignInClient(context).getPhoneNumberFromIntent(res.data)
+                if (hintPhone.isNotBlank()) {
+                    phoneInput = hintPhone
+                    phoneValidationError = null
+                }
+            }
+        }
+    }
 
     val isLoading = authState is AuthState.Loading
     val errorMessage = phoneValidationError ?: (authState as? AuthState.Error)?.message
@@ -305,6 +325,24 @@ fun AuthScreen(
                             },
                             isError = phoneValidationError != null,
                             leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
+                            trailingIcon = {
+                                TextButton(
+                                    onClick = {
+                                        val req = GetPhoneNumberHintIntentRequest.builder().build()
+                                        Identity.getSignInClient(context).getPhoneNumberHintIntent(req)
+                                            .addOnSuccessListener { pi ->
+                                                runCatching {
+                                                    authPhoneHintLauncher.launch(IntentSenderRequest.Builder(pi).build())
+                                                }
+                                            }
+                                            .addOnFailureListener {
+                                                phoneValidationError = "SIM hint unavailable on this device — enter your number manually."
+                                            }
+                                    }
+                                ) {
+                                    Text("SIM", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                             singleLine = true,
                             modifier = Modifier

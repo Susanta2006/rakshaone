@@ -406,7 +406,7 @@ class LiveRadarManager(private val context: Context) {
     }
 
     private fun rebuildMergedPinsLocked() {
-        val myUid = try { Firebase.auth.currentUser?.uid ?: "LOCAL-SELF" } catch (_: Exception) { "LOCAL-SELF" }
+        val myUid = try { FirebaseSafeProvider.getAuthOrNull()?.currentUser?.uid ?: "LOCAL-SELF" } catch (_: Exception) { "LOCAL-SELF" }
         val merged = linkedMapOf<String, LiveRadarPin>()
 
         // Preserve ONLY the true self pin under canonical myUid
@@ -535,7 +535,7 @@ class LiveRadarManager(private val context: Context) {
         _disconnectAlertMessage.value = msg
         val existingSelf = getLastSelfPin()
         if (existingSelf != null) {
-            val myUid = try { Firebase.auth.currentUser?.uid ?: existingSelf.uid } catch (_: Exception) { existingSelf.uid }
+            val myUid = try { FirebaseSafeProvider.getAuthOrNull()?.currentUser?.uid ?: existingSelf.uid } catch (_: Exception) { existingSelf.uid }
             val updatedMap = _radarPins.value.toMutableMap()
             updatedMap.remove("LOCAL-SELF")
             updatedMap[myUid] = existingSelf.copy(
@@ -613,7 +613,7 @@ class LiveRadarManager(private val context: Context) {
         lastPublishedLat = lat
         lastPublishedLng = lng
 
-        val myUid = try { Firebase.auth.currentUser?.uid ?: "LOCAL-SELF" } catch (_: Exception) { "LOCAL-SELF" }
+        val myUid = try { FirebaseSafeProvider.getAuthOrNull()?.currentUser?.uid ?: "LOCAL-SELF" } catch (_: Exception) { "LOCAL-SELF" }
 
         // Always update ONE canonical local Self pin immediately for smooth UI rendering
         val selfPin = LiveRadarPin(
@@ -803,7 +803,7 @@ class LiveRadarManager(private val context: Context) {
             if (!cacheFile.exists() || cacheFile.length() > StorageWardenManager.RADAR_JSON_CAP_BYTES) {
                 return emptyMap()
             }
-            val currentAuthUid = try { Firebase.auth.currentUser?.uid } catch (_: Exception) { null }
+            val currentAuthUid = try { FirebaseSafeProvider.getAuthOrNull()?.currentUser?.uid } catch (_: Exception) { null }
             val root = JSONObject(cacheFile.readText())
             val arr = root.optJSONArray("pins") ?: return emptyMap()
             val out = linkedMapOf<String, LiveRadarPin>()

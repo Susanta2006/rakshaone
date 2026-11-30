@@ -2,24 +2,28 @@ package com.example.util
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import com.example.data.AppDatabase
 import com.example.data.model.GoodCitizenProfile
 import com.example.data.model.PointsLedgerEntity
 import com.example.data.model.RelationshipTrustRules
 import com.example.data.repository.FirestoreRiskAndRescueRepository
 import com.example.risk.CitizenVerificationStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Locale
 
 /**
  * Manages Good Citizen identity, zero-cost phone verification (Google Play Phone Hint / Self-SMS / WhatsApp),
  * Core Family relationship trust bonuses (+15 per verified Core Family member),
- * universal inclusive Responder Duty unlock, and Trust Points ledger.
+ * universal inclusive Responder Duty unlock, cloud Firestore citizen hydration/sync, and Trust Points ledger.
  */
 class GoodCitizenManager(
     context: Context,
@@ -29,6 +33,7 @@ class GoodCitizenManager(
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences("rakshaone_good_citizen_prefs_v2", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(Dispatchers.IO)
+    private val syncMutex = Mutex()
     private val pointsDao by lazy { AppDatabase.getDatabase(appContext).pointsLedgerDao() }
 
     private val _citizenProfile = MutableStateFlow(loadProfile())
@@ -58,6 +63,7 @@ class GoodCitizenManager(
         val isVolunteer = (verified || isPhoneVerified) && prefs.getBoolean("is_volunteer_active", false)
         val endorserUid = prefs.getString("endorser_uid", null)
         val displayName = prefs.getString("display_name", "") ?: ""
+        val docType = prefs.getString("verification_doc_type", if (isPhoneVerified) "Active SIM Verified" else "") ?: ""
         val code = getOrCreateEndorsementCode()
         val citizenCode = prefs.getString("citizen_code", null) ?: run {
             val c = "${(1000..9999).random()}"
@@ -73,7 +79,7 @@ class GoodCitizenManager(
             workEmailBadge = workEmail,
             linkedinBadge = linkedin,
             verificationStatus = status,
-            verificationDocType = if (isPhoneVerified) "Active SIM Verified" else "",
+            verificationDocType = docType,
             docLastFourHint = getVerifiedPhoneNumber().takeLast(4),
             trustScore = score,
             acceptedHelpsCount = accepted,
@@ -111,7 +117,89 @@ class GoodCitizenManager(
     fun updateIdentityName(displayName: String) {
         val clean = displayName.trim().take(100)
         prefs.edit().putString("display_name", clean).apply()
-        _citizenProfile.value = _citizenProfile.value.copy(displayName = clean)
+        val updated = _citizenProfile.value.copy(displayName = clean)
+        _citizenProfile.value = updated
+        scheduleSerializedCloudSync(updated)
+    }
+
+    /**
+     * Pulls server-side Citizen profile (peer verification, trust score, verified phone, endorsement code)
+     * and pushes any local unsynced phone verification / score updates to Firestore sequentially.
+     */
+    suspend fun hydrateFromCloudAndSync(authDisplayName: String? = null): Result<Unit> {
+        val repo = firestoreRepository ?: return Result.success(Unit)
+        return syncMutex.withLock {
+            try {
+                if (!authDisplayName.isNullOrBlank() && _citizenProfile.value.displayName.isBlank()) {
+                    val clean = authDisplayName.trim().take(100)
+                    prefs.edit().putString("display_name", clean).apply()
+                    _citizenProfile.value = _citizenProfile.value.copy(displayName = clean)
+                }
+
+                val cloudRes = repo.getMyCitizenProfile()
+                val cloud = cloudRes.getOrNull()
+                if (cloud != null) {
+                    val current = _citizenProfile.value
+                    val cloudStatus = CitizenVerificationStatus.safeParse(cloud.verificationStatus)
+                    val mergedStatus = when {
+                        cloudStatus == CitizenVerificationStatus.VERIFIED || current.verificationStatus == CitizenVerificationStatus.VERIFIED ->
+                            CitizenVerificationStatus.VERIFIED
+                        cloudStatus == CitizenVerificationStatus.PENDING || current.verificationStatus == CitizenVerificationStatus.PENDING ->
+                            CitizenVerificationStatus.PENDING
+                        else -> CitizenVerificationStatus.UNVERIFIED
+                    }
+                    val mergedPhoneVerified = current.isPhoneVerified || cloud.isPhoneVerified
+                    val mergedScore = maxOf(current.trustScore, cloud.trustScore)
+                    val mergedCompleted = maxOf(current.completedHelpsCount, cloud.completedHelpsCount)
+                    val mergedAccepted = maxOf(current.acceptedHelpsCount, cloud.acceptedHelpsCount)
+                    val mergedDeclined = maxOf(current.declinedHelpsCount, cloud.declinedHelpsCount)
+                    val mergedName = current.displayName.ifBlank { cloud.displayName }.ifBlank { authDisplayName.orEmpty().trim() }
+                    val mergedCode = cloud.endorsementCode.ifBlank { current.endorsementCode }
+                    val mergedPhone = getVerifiedPhoneNumber().ifBlank { cloud.verifiedPhone }
+
+                    prefs.edit()
+                        .putBoolean("is_phone_verified", mergedPhoneVerified)
+                        .putString("verification_status", mergedStatus.name)
+                        .putInt("trust_score", mergedScore)
+                        .putInt("accepted_count", mergedAccepted)
+                        .putInt("completed_count", mergedCompleted)
+                        .putInt("declined_count", mergedDeclined)
+                        .putString("display_name", mergedName)
+                        .putString("endorsement_code", mergedCode)
+                        .apply()
+                    if (mergedPhone.isNotBlank()) {
+                        prefs.edit().putString("verified_phone_number", mergedPhone).apply()
+                    }
+                    cloud.endorserUid?.takeIf { it.isNotBlank() }?.let {
+                        prefs.edit().putString("endorser_uid", it).apply()
+                    }
+
+                    val merged = current.copy(
+                        displayName = mergedName,
+                        isPhoneVerified = mergedPhoneVerified,
+                        isIdVerified = mergedStatus == CitizenVerificationStatus.VERIFIED,
+                        verificationStatus = mergedStatus,
+                        verificationDocType = current.verificationDocType.ifBlank { cloud.verificationDocType },
+                        docLastFourHint = mergedPhone.takeLast(4).ifBlank { cloud.docLastFourHint },
+                        trustScore = mergedScore,
+                        acceptedHelpsCount = mergedAccepted,
+                        completedHelpsCount = mergedCompleted,
+                        declinedHelpsCount = mergedDeclined,
+                        endorserUid = current.endorserUid ?: cloud.endorserUid,
+                        endorsementCode = mergedCode,
+                        badgeLevel = calculateBadge(mergedStatus, mergedScore, mergedCompleted, mergedPhoneVerified)
+                    )
+                    _citizenProfile.value = merged
+                }
+
+                repo.syncCitizenProfile(_citizenProfile.value, getVerifiedPhoneNumber())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("GoodCitizenManager", "Cloud citizen hydrate failed: ${e.message}")
+                Result.failure(e)
+            }
+        }
     }
 
     /**
@@ -130,17 +218,16 @@ class GoodCitizenManager(
         val bonus = if (alreadyVerified) 0 else 15
         val current = _citizenProfile.value
         val shouldUnlockResponder = coreFamilyCount >= 1 || circleContactCount >= 2 || current.endorserUid != null
-        val nextStatus = if (shouldUnlockResponder) CitizenVerificationStatus.VERIFIED else current.verificationStatus
+        val nextStatus = if (shouldUnlockResponder) CitizenVerificationStatus.VERIFIED else CitizenVerificationStatus.PENDING
         val newScore = current.trustScore + bonus
 
         prefs.edit()
             .putBoolean("is_phone_verified", true)
             .putString("verified_phone_number", formatted)
+            .putString("verification_doc_type", "Active SIM Verified")
+            .putString("verification_status", nextStatus.name)
             .putInt("trust_score", newScore)
             .apply()
-        if (shouldUnlockResponder) {
-            prefs.edit().putString("verification_status", CitizenVerificationStatus.VERIFIED.name).apply()
-        }
 
         val updated = current.copy(
             isPhoneVerified = true,
@@ -153,12 +240,13 @@ class GoodCitizenManager(
         )
         _citizenProfile.value = updated
 
-        if (bonus > 0) {
-            appendLedgerEntry(updated.userId, bonus, newScore, "GOOGLE_PHONE_HINT_VERIFIED", null)
-        }
-        scope.launch {
-            try { firestoreRepository?.syncCitizenProfile(updated) } catch (_: Exception) {}
-        }
+        appendLedgerEntryAndSync(
+            profile = updated,
+            verifiedPhone = formatted,
+            delta = bonus,
+            reasonCode = "GOOGLE_PHONE_HINT_VERIFIED",
+            incidentId = null
+        )
         return true
     }
 
@@ -191,16 +279,13 @@ class GoodCitizenManager(
             badgeLevel = calculateBadge(nextStatus, newScore, current.completedHelpsCount, current.isPhoneVerified)
         )
         _citizenProfile.value = updated
-        appendLedgerEntry(
-            citizenUid = updated.userId,
+        appendLedgerEntryAndSync(
+            profile = updated,
+            verifiedPhone = getVerifiedPhoneNumber(),
             delta = bonus,
-            balanceAfter = newScore,
             reasonCode = "CORE_FAMILY_GUARDIAN_${RelationshipTrustRules.normalizeRole(relationship).uppercase(Locale.US)}",
             incidentId = null
         )
-        scope.launch {
-            try { firestoreRepository?.syncCitizenProfile(updated) } catch (_: Exception) {}
-        }
         return true
     }
 
@@ -214,7 +299,8 @@ class GoodCitizenManager(
     fun verifySelfSmsPin(
         enteredPin: String,
         circleContactCount: Int = 0,
-        coreFamilyCount: Int = 0
+        coreFamilyCount: Int = 0,
+        phoneNumber: String = ""
     ): Boolean {
         val savedPin = prefs.getString("pending_self_sms_pin", null)
         val cleanInput = enteredPin.trim()
@@ -222,37 +308,50 @@ class GoodCitizenManager(
             return false
         }
 
-        prefs.edit()
-            .putBoolean("is_phone_verified", true)
-            .remove("pending_self_sms_pin")
-            .apply()
+        val alreadyVerified = prefs.getBoolean("is_phone_verified", false)
+        val bonus = if (alreadyVerified) 0 else 15
+
+        val formattedPhone = phoneNumber.trim().takeIf {
+            PhoneNormalizer.canonicalPhoneKey(it).length >= 7
+        }?.let { raw ->
+            if (raw.startsWith("+")) raw else PhoneNormalizer.formatForDisplay(raw)
+        } ?: getVerifiedPhoneNumber()
 
         val current = _citizenProfile.value
         val shouldAutoUnlock = coreFamilyCount >= 1 || circleContactCount >= 2 || current.endorserUid != null
-        val nextStatus = if (shouldAutoUnlock) CitizenVerificationStatus.VERIFIED else current.verificationStatus
+        val nextStatus = if (shouldAutoUnlock) CitizenVerificationStatus.VERIFIED else CitizenVerificationStatus.PENDING
         val nextVerified = shouldAutoUnlock || current.isIdVerified
-
-        if (shouldAutoUnlock) {
-            prefs.edit().putString("verification_status", CitizenVerificationStatus.VERIFIED.name).apply()
-        }
-
-        val bonus = 15
         val newScore = current.trustScore + bonus
-        prefs.edit().putInt("trust_score", newScore).apply()
+
+        prefs.edit()
+            .putBoolean("is_phone_verified", true)
+            .putString("verification_status", nextStatus.name)
+            .putString("verification_doc_type", "Self-SMS Loopback Verified")
+            .putInt("trust_score", newScore)
+            .remove("pending_self_sms_pin")
+            .apply()
+        if (formattedPhone.isNotBlank()) {
+            prefs.edit().putString("verified_phone_number", formattedPhone).apply()
+        }
 
         val updated = current.copy(
             isPhoneVerified = true,
             isIdVerified = nextVerified,
             verificationStatus = nextStatus,
+            verificationDocType = "Self-SMS Loopback Verified",
+            docLastFourHint = formattedPhone.takeLast(4),
             trustScore = newScore,
             badgeLevel = calculateBadge(nextStatus, newScore, current.completedHelpsCount, true)
         )
         _citizenProfile.value = updated
 
-        appendLedgerEntry(updated.userId, bonus, newScore, "PHONE_SMS_VERIFIED", null)
-        scope.launch {
-            try { firestoreRepository?.syncCitizenProfile(updated) } catch (_: Exception) {}
-        }
+        appendLedgerEntryAndSync(
+            profile = updated,
+            verifiedPhone = formattedPhone,
+            delta = bonus,
+            reasonCode = "PHONE_SMS_VERIFIED",
+            incidentId = null
+        )
         return true
     }
 
@@ -279,10 +378,13 @@ class GoodCitizenManager(
         )
         _citizenProfile.value = updated
 
-        appendLedgerEntry(updated.userId, bonus, newScore, "WHATSAPP_CIRCLE_VERIFIED", null)
-        scope.launch {
-            try { firestoreRepository?.syncCitizenProfile(updated) } catch (_: Exception) {}
-        }
+        appendLedgerEntryAndSync(
+            profile = updated,
+            verifiedPhone = getVerifiedPhoneNumber(),
+            delta = bonus,
+            reasonCode = "WHATSAPP_CIRCLE_VERIFIED",
+            incidentId = null
+        )
         return true
     }
 
@@ -307,10 +409,13 @@ class GoodCitizenManager(
             )
             _citizenProfile.value = updated
 
-            appendLedgerEntry(updated.userId, bonus, newScore, "CIRCLE_AUTO_VERIFIED", null)
-            scope.launch {
-                try { firestoreRepository?.syncCitizenProfile(updated) } catch (_: Exception) {}
-            }
+            appendLedgerEntryAndSync(
+                profile = updated,
+                verifiedPhone = getVerifiedPhoneNumber(),
+                delta = bonus,
+                reasonCode = "CIRCLE_AUTO_VERIFIED",
+                incidentId = null
+            )
             return true
         }
         return false
@@ -332,9 +437,13 @@ class GoodCitizenManager(
             .putString("endorser_uid", clean)
             .apply()
 
-        val bonus = 15
+        val alreadyRedeemed = prefs.getBoolean("referral_redeemed_$clean", false)
+        val bonus = if (alreadyRedeemed) 0 else 15
         val newScore = current.trustScore + bonus
-        prefs.edit().putInt("trust_score", newScore).apply()
+        prefs.edit()
+            .putBoolean("referral_redeemed_$clean", true)
+            .putInt("trust_score", newScore)
+            .apply()
 
         val updated = current.copy(
             isIdVerified = true,
@@ -345,12 +454,20 @@ class GoodCitizenManager(
         )
         _citizenProfile.value = updated
 
-        appendLedgerEntry(updated.userId, bonus, newScore, "REFERRAL_CODE_VERIFIED", null)
-        scope.launch {
-            try { firestoreRepository?.syncCitizenProfile(updated) } catch (_: Exception) {}
-        }
+        appendLedgerEntryAndSync(
+            profile = updated,
+            verifiedPhone = getVerifiedPhoneNumber(),
+            delta = bonus,
+            reasonCode = "REFERRAL_CODE_VERIFIED",
+            incidentId = null
+        )
 
         return Result.success("Referral verified! Community Responder duty unlocked.")
+    }
+
+    suspend fun endorsePeerInCloud(code: String): Result<String> {
+        val repo = firestoreRepository ?: return Result.failure(IllegalStateException("Cloud repository unavailable"))
+        return repo.endorsePeerByCode(code)
     }
 
     fun setWorkEmailBadge(email: String) {
@@ -371,7 +488,40 @@ class GoodCitizenManager(
     }
 
     fun submitKycMetadata(docType: String, lastFourHint: String): GoodCitizenProfile {
-        return checkAutoVerificationFromCircle(2).let { _citizenProfile.value }
+        val cleanDoc = docType.trim().take(60)
+        val cleanHint = lastFourHint.trim().take(8)
+        val current = _citizenProfile.value
+        val nextStatus = if (current.verificationStatus == CitizenVerificationStatus.VERIFIED) {
+            CitizenVerificationStatus.VERIFIED
+        } else {
+            CitizenVerificationStatus.PENDING
+        }
+        prefs.edit()
+            .putString("verification_doc_type", cleanDoc)
+            .putString("verification_status", nextStatus.name)
+            .apply()
+
+        val updated = current.copy(
+            verificationDocType = cleanDoc,
+            docLastFourHint = cleanHint,
+            verificationStatus = nextStatus,
+            badgeLevel = calculateBadge(nextStatus, current.trustScore, current.completedHelpsCount, current.isPhoneVerified)
+        )
+        _citizenProfile.value = updated
+
+        scope.launch {
+            syncMutex.withLock {
+                try {
+                    firestoreRepository?.submitKycVerification(
+                        docType = cleanDoc,
+                        lastFourHint = cleanHint,
+                        endorsementCode = updated.endorsementCode
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return updated
     }
 
     fun recordAcceptedHelp(incidentId: String? = null): GoodCitizenProfile {
@@ -417,35 +567,57 @@ class GoodCitizenManager(
         )
         _citizenProfile.value = updated
 
-        appendLedgerEntry(updated.userId, delta, newScore, reasonCode, incidentId)
+        appendLedgerEntryAndSync(updated, getVerifiedPhoneNumber(), delta, reasonCode, incidentId)
         return updated
     }
 
-    private fun appendLedgerEntry(
-        citizenUid: String,
+    private fun scheduleSerializedCloudSync(
+        profile: GoodCitizenProfile,
+        verifiedPhone: String = getVerifiedPhoneNumber()
+    ) {
+        scope.launch {
+            syncMutex.withLock {
+                try {
+                    firestoreRepository?.syncCitizenProfile(profile, verifiedPhone)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun appendLedgerEntryAndSync(
+        profile: GoodCitizenProfile,
+        verifiedPhone: String,
         delta: Int,
-        balanceAfter: Int,
         reasonCode: String,
         incidentId: String?
     ) {
         scope.launch {
-            try {
-                pointsDao.insertEntry(
-                    PointsLedgerEntity(
-                        citizenUid = citizenUid,
-                        delta = delta,
-                        balanceAfter = balanceAfter,
-                        reasonCode = reasonCode,
-                        relatedIncidentId = incidentId
-                    )
-                )
-                firestoreRepository?.recordPointsLedgerEntry(
-                    delta = delta,
-                    balanceAfter = balanceAfter,
-                    reasonCode = reasonCode,
-                    relatedIncidentId = incidentId
-                )
-            } catch (_: Exception) {
+            syncMutex.withLock {
+                try {
+                    if (delta != 0) {
+                        pointsDao.insertEntry(
+                            PointsLedgerEntity(
+                                citizenUid = profile.userId,
+                                delta = delta,
+                                balanceAfter = profile.trustScore,
+                                reasonCode = reasonCode,
+                                relatedIncidentId = incidentId
+                            )
+                        )
+                    }
+                    // Ensure zero-start citizen doc exists BEFORE writing ledger/points update
+                    firestoreRepository?.syncCitizenProfile(profile, verifiedPhone)
+                    if (delta != 0) {
+                        firestoreRepository?.recordPointsLedgerEntry(
+                            delta = delta,
+                            balanceAfter = profile.trustScore,
+                            reasonCode = reasonCode,
+                            relatedIncidentId = incidentId
+                        )
+                    }
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -459,13 +631,9 @@ class GoodCitizenManager(
             return false
         }
         prefs.edit().putBoolean("is_volunteer_active", active).apply()
-        _citizenProfile.value = current.copy(isVolunteerActive = active)
-        scope.launch {
-            try {
-                firestoreRepository?.syncCitizenProfile(_citizenProfile.value)
-            } catch (_: Exception) {
-            }
-        }
+        val updated = current.copy(isVolunteerActive = active)
+        _citizenProfile.value = updated
+        scheduleSerializedCloudSync(updated)
         return true
     }
 }

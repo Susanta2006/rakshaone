@@ -94,6 +94,8 @@
         "badgeLevel": { "type": "string" },
         "endorserUid": { "type": "string" },
         "endorsementCode": { "type": "string" },
+        "isPhoneVerified": { "type": "boolean" },
+        "verifiedPhone": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -361,6 +363,23 @@
         "chunkIndex", "totalChunks", "dataBase64",
         "authorizedUids", "authorizedEmails", "createdAt"
       ]
+    },
+    "NearbyPresenceRecord": {
+      "title": "NearbyPresenceRecord",
+      "description": "Anonymized active responder/helper presence shared for 3D nearby support discovery.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "roleTag": { "type": "string" },
+        "isVerifiedResponder": { "type": "boolean" },
+        "isOnDuty": { "type": "boolean" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "geohashPrefix": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "displayName", "roleTag", "isVerifiedResponder", "isOnDuty", "lat", "lng", "geohashPrefix", "updatedAt"]
     }
   },
   "firestore": {
@@ -419,6 +438,10 @@
     "/live_radar/{ownerUid}": {
       "schema": { "$ref": "#/entities/LiveRadarPin" },
       "description": "Real-time moving-pin radar location scoped to authorized guardians."
+    },
+    "/nearby_presence/{ownerUid}": {
+      "schema": { "$ref": "#/entities/NearbyPresenceRecord" },
+      "description": "Anonymized nearby active responder/helper coordinates."
     },
     "/users/{userId}/trusted_contacts/{contactId}": {
       "schema": { "$ref": "#/entities/TrustedContactRecord" },

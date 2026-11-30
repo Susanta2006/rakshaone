@@ -10,7 +10,6 @@ import com.google.firebase.auth.auth
 import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.database
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.firestore
 
 /**
  * Fault-tolerant Firebase initialization & accessor helper.
@@ -64,22 +63,20 @@ object FirebaseSafeProvider {
             if (dbId.isNotEmpty()) {
                 FirebaseFirestore.getInstance(dbId)
             } else {
-                Firebase.firestore
+                Log.w(TAG, "firestore_database_id string resource is empty; refusing (default) fallback.")
+                null
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Firestore instance unavailable: ${t.message}")
-            try {
-                Firebase.firestore
-            } catch (_: Throwable) {
-                null
-            }
+            null
         }
     }
 
     fun getAuthOrNull(context: Context? = null): FirebaseAuth? {
         if (context != null && !ensureFirebaseInitialized(context)) return null
         return try {
-            if (context == null && FirebaseApp.getApps(FirebaseApp.getInstance().applicationContext).isEmpty()) {
+            val appContext = context?.applicationContext ?: FirebaseApp.getInstance().applicationContext
+            if (FirebaseApp.getApps(appContext).isEmpty()) {
                 return null
             }
             Firebase.auth

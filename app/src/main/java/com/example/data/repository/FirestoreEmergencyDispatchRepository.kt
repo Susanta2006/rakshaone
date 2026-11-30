@@ -79,7 +79,7 @@ class FirestoreEmergencyDispatchRepository(private val dbProvider: () -> Firebas
     private val db: FirebaseFirestore
         get() = dbProvider() ?: throw IllegalStateException("Cloud database unavailable; offline vault active.")
 
-    private val auth get() = Firebase.auth
+    private val auth get() = FirebaseSafeProvider.getAuthOrNull()
 
     private fun requireUserId(): String {
         val safeAuth = runCatching { auth }.getOrNull()
@@ -333,7 +333,7 @@ class FirestoreEmergencyDispatchRepository(private val dbProvider: () -> Firebas
                 .whereArrayContains("authorizedUids", cleanUid)
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
-                        if (auth.currentUser != null) {
+                        if (auth?.currentUser != null) {
                             handleFirestoreError(error, OperationType.LIST, path)
                         }
                         return@addSnapshotListener
@@ -361,7 +361,7 @@ class FirestoreEmergencyDispatchRepository(private val dbProvider: () -> Firebas
                 .whereArrayContains("authorizedEmails", normalizedEmail)
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
-                        if (auth.currentUser != null) {
+                        if (auth?.currentUser != null) {
                             handleFirestoreError(error, OperationType.LIST, path)
                         }
                         return@addSnapshotListener

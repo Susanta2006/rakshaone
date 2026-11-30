@@ -43,7 +43,7 @@ fun handleFirestoreError(exception: Throwable, operationType: OperationType, pat
         ?: exception
 
     val currentUser = try {
-        Firebase.auth.currentUser
+        FirebaseSafeProvider.getAuthOrNull()?.currentUser
     } catch (_: Exception) {
         null
     }
@@ -117,7 +117,7 @@ class FirestoreProfileRepository(private val dbProvider: () -> FirebaseFirestore
     private val db: FirebaseFirestore
         get() = dbProvider() ?: throw IllegalStateException("Cloud database unavailable; offline vault active.")
 
-    private val auth get() = Firebase.auth
+    private val auth get() = FirebaseSafeProvider.getAuthOrNull()
 
     private fun requireUserId(): String {
         val safeAuth = runCatching { auth }.getOrNull()
@@ -150,7 +150,7 @@ class FirestoreProfileRepository(private val dbProvider: () -> FirebaseFirestore
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                    if (exceptionToLog != null && auth?.currentUser?.uid == uid) {
                         handleFirestoreError(exceptionToLog, OperationType.GET, path)
                     }
                     throw error
@@ -186,7 +186,7 @@ class FirestoreProfileRepository(private val dbProvider: () -> FirebaseFirestore
         authDisplayName: String? = null,
         authEmail: String? = null
     ): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}"
         return try {
             val uid = requireUserId()
             val docRef = db.collection("users").document(uid)
@@ -283,7 +283,7 @@ class FirestoreProfileRepository(private val dbProvider: () -> FirebaseFirestore
     }
 
     suspend fun resolveInstalledGuardianDetails(phones: List<String>): ResolvedGuardiansDirectoryResult {
-        val currentUid = auth.currentUser?.uid
+        val currentUid = auth?.currentUser?.uid
             ?: return ResolvedGuardiansDirectoryResult(emptyList(), emptyMap(), emptyMap(), emptyMap())
         val resolvedUids = LinkedHashSet<String>()
         val installedByRawPhone = LinkedHashMap<String, Boolean>()

@@ -514,8 +514,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // Resolve which Trusted Circle contacts have RakshaOne installed via canonical Phone ID directory
         viewModelScope.launch {
-            trustedContacts.collectLatest { contacts ->
-                if (currentUser.value != null && authManager.isFirebaseConfigured() && contacts.isNotEmpty()) {
+            combine(trustedContacts, currentUser) { contacts, user ->
+                contacts to user
+            }.collectLatest { (contacts, user) ->
+                if (user != null && authManager.isFirebaseConfigured() && contacts.isNotEmpty()) {
                     try {
                         val details = firestoreProfileRepository.resolveInstalledGuardianDetails(
                             contacts.map { it.phone }
@@ -869,14 +871,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Sync Firebase-authenticated user safety profile with Firestore when signed in
+        // Sync Firebase-authenticated user safety profile & citizen verification with Firestore when signed in
         viewModelScope.launch {
             currentUser.collectLatest { user ->
                 if (user == null || !authManager.isFirebaseConfigured()) return@collectLatest
+                val verifiedCitizenPhone = repository.goodCitizenManager.getVerifiedPhoneNumber()
                 val currentLocal = repository.database.userDao().getUserProfileOnce() ?: UserProfileEntity()
                 val mergedLocal = currentLocal.copy(
                     name = currentLocal.name.ifBlank { user.displayName.orEmpty() },
-                    email = currentLocal.email.ifBlank { user.email.orEmpty() }
+                    email = currentLocal.email.ifBlank { user.email.orEmpty() },
+                    phone = currentLocal.phone.ifBlank { verifiedCitizenPhone }
                 )
                 if (mergedLocal != currentLocal) {
                     repository.saveUserProfile(mergedLocal)
@@ -886,30 +890,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val cloudResult = firestoreProfileRepository.getProfileOnce(user.uid)
                 val cloud = cloudResult.getOrNull()
                 if (cloud != null) {
-                    repository.saveUserProfile(
-                        mergedLocal.copy(
-                            name = cloud.displayName.ifBlank { mergedLocal.name },
-                            email = cloud.email.ifBlank { mergedLocal.email },
-                            phone = cloud.phone.ifBlank { mergedLocal.phone },
-                            bloodGroup = cloud.bloodGroup.ifBlank { mergedLocal.bloodGroup },
-                            allergies = cloud.allergies.ifBlank { mergedLocal.allergies },
-                            medicalNotes = cloud.medicalNotes.ifBlank { mergedLocal.medicalNotes },
-                            homeAddress = cloud.homeAddress.ifBlank { mergedLocal.homeAddress },
-                            workAddress = cloud.workAddress.ifBlank { mergedLocal.workAddress },
-                            autoSendSmsOnSos = cloud.autoSendSmsOnSos,
-                            sirenBeaconEnabled = cloud.sirenBeaconEnabled
-                        )
+                    val syncedLocal = mergedLocal.copy(
+                        name = cloud.displayName.ifBlank { mergedLocal.name },
+                        email = cloud.email.ifBlank { mergedLocal.email },
+                        phone = cloud.phone.ifBlank { mergedLocal.phone },
+                        bloodGroup = cloud.bloodGroup.ifBlank { mergedLocal.bloodGroup },
+                        allergies = cloud.allergies.ifBlank { mergedLocal.allergies },
+                        medicalNotes = cloud.medicalNotes.ifBlank { mergedLocal.medicalNotes },
+                        homeAddress = cloud.homeAddress.ifBlank { mergedLocal.homeAddress },
+                        workAddress = cloud.workAddress.ifBlank { mergedLocal.workAddress },
+                        autoSendSmsOnSos = cloud.autoSendSmsOnSos,
+                        sirenBeaconEnabled = cloud.sirenBeaconEnabled
                     )
+                    repository.saveUserProfile(syncedLocal)
+                    // Backfill phone / name to users & phone_directory if local has data missing in cloud
+                    if (cloud.phone.isBlank() && syncedLocal.phone.isNotBlank()) {
+                        firestoreProfileRepository.upsertProfile(
+                            profile = syncedLocal,
+                            authDisplayName = user.displayName,
+                            authEmail = user.email
+                        )
+                    }
                 } else if (cloudResult.isSuccess) {
-                    firestoreProfileRepository.upsertProfile(
+                    val upsertRes = firestoreProfileRepository.upsertProfile(
                         profile = mergedLocal,
                         authDisplayName = user.displayName,
                         authEmail = user.email
                     )
+                    upsertRes.onFailure { err ->
+                        _statusEvents.tryEmit("Cloud profile sync pending: ${err.localizedMessage ?: "Check connection"}")
+                    }
+                } else {
+                    cloudResult.exceptionOrNull()?.let { err ->
+                        _statusEvents.tryEmit("Firestore connection warning: ${err.localizedMessage ?: "Retry later"}")
+                    }
                 }
 
-                // Two-way sync Trusted Circle & Sovereign TFLite AI state across sign-ins
+                // Two-way sync Trusted Circle, Citizen KYC/Phone status & Sovereign TFLite AI state
                 repository.syncWithCloudOnSignIn()
+                repository.goodCitizenManager.hydrateFromCloudAndSync(user.displayName)
 
                 firestoreProfileRepository.observeProfile(user.uid)
                     .catch { err ->
@@ -1702,15 +1721,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     bloodGroup = pendingBloodGroup.trim().ifBlank { existingLocal.bloodGroup }
                 )
                 repository.saveUserProfile(updatedLocal)
+                var syncWarning: String? = null
                 if (authManager.isFirebaseConfigured()) {
-                    firestoreProfileRepository.upsertProfile(
+                    val upsertRes = firestoreProfileRepository.upsertProfile(
                         profile = updatedLocal,
                         authDisplayName = signedInUser.displayName,
                         authEmail = signedInUser.email
                     )
+                    upsertRes.onFailure { err ->
+                        syncWarning = err.localizedMessage ?: "Cloud write failed"
+                    }
+                    repository.syncWithCloudOnSignIn()
+                    val citizenSyncRes = repository.goodCitizenManager.hydrateFromCloudAndSync(signedInUser.displayName)
+                    if (syncWarning == null) {
+                        citizenSyncRes.onFailure { err ->
+                            syncWarning = err.localizedMessage ?: "Citizen profile sync failed"
+                        }
+                    }
                 }
-                _statusEvents.tryEmit("Signed in as ${signedInUser.email ?: signedInUser.displayName ?: "Verified User"}")
+                val identityLabel = signedInUser.email ?: signedInUser.displayName ?: "Verified User"
+                if (syncWarning != null) {
+                    _statusEvents.tryEmit("Signed in as $identityLabel (Cloud sync warning: $syncWarning)")
+                } else {
+                    _statusEvents.tryEmit("Signed in as $identityLabel • Synced to Firestore")
+                }
                 onSuccess()
+            }
+        }
+    }
+
+    fun syncCloudNow() {
+        viewModelScope.launch {
+            val user = currentUser.value
+            if (user == null) {
+                _statusEvents.tryEmit("Sign in with Google first to sync profile & verification to Firestore.")
+                return@launch
+            }
+            if (!authManager.isFirebaseConfigured()) {
+                _statusEvents.tryEmit("Firebase is unavailable on this build.")
+                return@launch
+            }
+            val local = repository.database.userDao().getUserProfileOnce() ?: UserProfileEntity()
+            val upsertRes = firestoreProfileRepository.upsertProfile(
+                profile = local,
+                authDisplayName = user.displayName,
+                authEmail = user.email
+            )
+            repository.syncWithCloudOnSignIn()
+            val citizenRes = repository.goodCitizenManager.hydrateFromCloudAndSync(user.displayName)
+            if (upsertRes.isSuccess && citizenRes.isSuccess) {
+                _statusEvents.tryEmit("Profile, Trusted Circle & Verification synced to Firestore.")
+            } else {
+                val msg = upsertRes.exceptionOrNull()?.localizedMessage
+                    ?: citizenRes.exceptionOrNull()?.localizedMessage
+                    ?: "Cloud sync failed"
+                _statusEvents.tryEmit("Firestore sync warning: $msg")
             }
         }
     }
@@ -1783,7 +1848,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     authEmail = user.email
                 )
                 if (syncResult.isFailure) {
-                    _statusEvents.tryEmit("Saved offline locally; cloud sync will retry later")
+                    val reason = syncResult.exceptionOrNull()?.localizedMessage ?: "network or permission issue"
+                    _statusEvents.tryEmit("Saved offline locally; cloud sync pending ($reason)")
+                } else {
+                    _statusEvents.tryEmit("Profile saved & synced to Firestore")
                 }
             }
         }
@@ -2750,16 +2818,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return repository.goodCitizenManager.generateSelfSmsVerificationPin()
     }
 
-    fun verifySelfSmsCode(code: String): Boolean {
-        val count = trustedContacts.value.size
-        val ok = repository.goodCitizenManager.verifySelfSmsPin(code, count)
+    @JvmOverloads
+    fun verifySelfSmsCode(code: String, enteredPhone: String = ""): Boolean {
+        val all = trustedContacts.value
+        val count = all.size
+        val coreCount = all.count { it.isCoreFamily() }
+        val cleanPhone = enteredPhone.trim()
+        val ok = repository.goodCitizenManager.verifySelfSmsPin(
+            enteredPin = code,
+            circleContactCount = count,
+            coreFamilyCount = coreCount,
+            phoneNumber = cleanPhone
+        )
         if (ok) {
-            _statusEvents.tryEmit("Phone verified! +15 Trust Points awarded.")
-            if (count >= 2) {
-                _statusEvents.tryEmit("2+ Circle contacts active — Community Responder duty unlocked!")
+            if (PhoneNormalizer.isValidPhoneNumber(cleanPhone)) {
+                val currentLocal = userProfile.value ?: UserProfileEntity()
+                if (currentLocal.phone.trim() != cleanPhone) {
+                    updateProfile(currentLocal.copy(phone = cleanPhone))
+                }
+            }
+            val cloudNote = if (currentUser.value != null) " & synced to Firestore" else ""
+            _statusEvents.tryEmit("Phone verified! +15 Trust Points awarded$cloudNote.")
+            if (coreCount >= 1 || count >= 2) {
+                _statusEvents.tryEmit("Circle requirement met — Community Responder duty unlocked!")
             }
         } else {
-            _statusEvents.tryEmit("Invalid 6-digit verification code. Please check SMS and retry.")
+            _statusEvents.tryEmit("Invalid 6-digit verification code. Please check the code and retry.")
         }
         return ok
     }
@@ -2772,17 +2856,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun checkAutoVerificationFromCircle(count: Int) {
-        if (repository.goodCitizenManager.checkAutoVerificationFromCircle(count)) {
-            _statusEvents.tryEmit("2+ Circle contacts detected — Community Responder duty unlocked!")
+        val coreCount = trustedContacts.value.count { it.isCoreFamily() }
+        if (repository.goodCitizenManager.checkAutoVerificationFromCircle(count, coreCount)) {
+            _statusEvents.tryEmit("Trusted Circle threshold met — Community Responder duty unlocked!")
         }
     }
 
     fun redeemReferralCode(code: String) {
-        val res = repository.goodCitizenManager.redeemReferralCode(code)
-        res.onSuccess { msg ->
-            _statusEvents.tryEmit(msg)
-        }.onFailure { err ->
-            _statusEvents.tryEmit(err.message ?: "Invalid referral code")
+        viewModelScope.launch {
+            val clean = code.trim().uppercase(Locale.US)
+            if (currentUser.value != null && authManager.isFirebaseConfigured()) {
+                repository.goodCitizenManager.endorsePeerInCloud(clean)
+                    .onSuccess { endorsedUid ->
+                        _statusEvents.tryEmit("Peer citizen ($endorsedUid) verified in Firestore!")
+                    }
+            }
+            val res = repository.goodCitizenManager.redeemReferralCode(clean)
+            res.onSuccess { msg ->
+                _statusEvents.tryEmit(msg)
+            }.onFailure { err ->
+                _statusEvents.tryEmit(err.message ?: "Invalid referral code")
+            }
         }
     }
 
@@ -2877,13 +2971,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             coreFamilyCount = coreCount
         )
         if (ok) {
+            val cleanPhone = rawPhone.trim()
             val currentLocal = userProfile.value ?: UserProfileEntity()
-            if (currentLocal.phone.isBlank()) {
-                updateProfile(currentLocal.copy(phone = rawPhone.trim()))
+            if (currentLocal.phone.trim() != cleanPhone) {
+                updateProfile(currentLocal.copy(phone = cleanPhone))
             }
-            _statusEvents.tryEmit("Active SIM verified ($rawPhone) via Google Play Hint! +15 Trust Points.")
+            val cloudNote = if (currentUser.value != null) " & synced to Firestore" else ""
+            _statusEvents.tryEmit("Active SIM verified ($cleanPhone) via Google Play Hint! +15 Trust Points$cloudNote.")
         } else {
             _statusEvents.tryEmit("Invalid phone number returned from SIM selector")
+        }
+    }
+
+    fun notifyStatusMessage(message: String) {
+        if (message.isNotBlank()) {
+            _statusEvents.tryEmit(message)
         }
     }
 

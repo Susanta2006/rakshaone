@@ -92,9 +92,8 @@ import com.example.util.RealtimeEmergencyService
 import com.example.util.SafetySensorsManager
 import com.example.util.StorageHealthStatus
 import com.example.util.StorageWardenManager
+import com.example.util.FirebaseSafeProvider
 import com.example.util.UserRoutineLearner
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import java.io.File
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
@@ -495,7 +494,7 @@ class SafetyRepository(private val context: Context) {
         val all = database.trustedContactDao().getAllContactsOnce()
         val coreCount = all.count { it.isCoreFamily() }
         goodCitizenManager.checkAutoVerificationFromCircle(all.size, coreCount)
-        if (Firebase.auth.currentUser != null) {
+        if (FirebaseSafeProvider.getAuthOrNull(context)?.currentUser != null) {
             runCatching { circleAndAiSyncRepository.syncUpsertTrustedContact(contact) }
         }
         id
@@ -512,7 +511,7 @@ class SafetyRepository(private val context: Context) {
         val all = database.trustedContactDao().getAllContactsOnce()
         val coreCount = all.count { it.isCoreFamily() }
         goodCitizenManager.checkAutoVerificationFromCircle(all.size, coreCount)
-        if (Firebase.auth.currentUser != null) {
+        if (FirebaseSafeProvider.getAuthOrNull(context)?.currentUser != null) {
             runCatching { circleAndAiSyncRepository.syncUpsertTrustedContact(contact) }
         }
     }
@@ -520,13 +519,13 @@ class SafetyRepository(private val context: Context) {
     suspend fun deleteTrustedContact(id: Long) = withContext(Dispatchers.IO) {
         val target = database.trustedContactDao().getAllContactsOnce().firstOrNull { it.id == id }
         database.trustedContactDao().deleteContact(id)
-        if (target != null && Firebase.auth.currentUser != null) {
+        if (target != null && FirebaseSafeProvider.getAuthOrNull(context)?.currentUser != null) {
             runCatching { circleAndAiSyncRepository.syncDeleteTrustedContact(target) }
         }
     }
 
     suspend fun syncWithCloudOnSignIn() = withContext(Dispatchers.IO) {
-        if (Firebase.auth.currentUser == null) return@withContext
+        if (FirebaseSafeProvider.getAuthOrNull(context)?.currentUser == null) return@withContext
         try {
             // 1. Two-way Trusted Contacts sync (preserve local & restore any cloud contacts after reinstall)
             val localContacts = database.trustedContactDao().getAllContactsOnce()
@@ -560,7 +559,7 @@ class SafetyRepository(private val context: Context) {
         incidentId: String,
         extraMediaFiles: List<Pair<String, File>> = emptyList()
     ): Boolean = withContext(Dispatchers.IO) {
-        if (Firebase.auth.currentUser == null || !networkMonitor.isInternetCurrentlyAvailable()) {
+        if (FirebaseSafeProvider.getAuthOrNull(context)?.currentUser == null || !networkMonitor.isInternetCurrentlyAvailable()) {
             return@withContext false
         }
         val contacts = database.trustedContactDao().getActiveContacts()
@@ -867,7 +866,7 @@ class SafetyRepository(private val context: Context) {
                 locationDescription = locDesc,
                 evidenceSummary = "Audio + Dual CameraX evidence capturing",
                 policeAuthorized = policeAuthorized,
-                victimUid = Firebase.auth.currentUser?.uid.orEmpty()
+                victimUid = FirebaseSafeProvider.getAuthOrNull(context)?.currentUser?.uid.orEmpty()
             )
             escalationOrchestrator.setHexRequestId(incidentId, hexAlert.alertId)
             escalationOrchestrator.markChannelDispatched(
@@ -1088,10 +1087,10 @@ class SafetyRepository(private val context: Context) {
         deviceLocked: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
         try {
-            if (Firebase.auth.currentUser == null) return@withContext false
+            val authUser = FirebaseSafeProvider.getAuthOrNull(context)?.currentUser ?: return@withContext false
             val user = database.userDao().getUserProfileOnce()
             val ownerName = user?.name?.takeIf { it.isNotBlank() }
-                ?: Firebase.auth.currentUser?.displayName
+                ?: authUser.displayName
                 ?: "Citizen"
             val ownerPhone = user?.phone.orEmpty()
             val contacts = database.trustedContactDao().getActiveContacts()
@@ -1307,7 +1306,7 @@ class SafetyRepository(private val context: Context) {
             )
         )
 
-        if (Firebase.auth.currentUser != null) {
+        if (FirebaseSafeProvider.getAuthOrNull(context)?.currentUser != null) {
             try {
                 emergencyDispatchRepository.deleteDispatchForIncident(incidentId)
             } catch (_: Exception) {}
@@ -2394,7 +2393,7 @@ class SafetyRepository(private val context: Context) {
 
             val user = database.userDao().getUserProfileOnce()
             val userName = user?.name?.takeIf { it.isNotBlank() }
-                ?: Firebase.auth.currentUser?.displayName
+                ?: FirebaseSafeProvider.getAuthOrNull(context)?.currentUser?.displayName
                 ?: "Citizen"
 
             val lastSelfPin = liveRadarManager.getLastSelfPin()

@@ -79,6 +79,9 @@ import com.example.ui.theme.EmergencyRed
 import com.example.ui.theme.PoliceBlue
 import com.example.ui.theme.SafetyTeal
 import com.example.ui.theme.WarningAmber
+import com.example.util.PhoneNormalizer
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 
 @Composable
 fun ProfileSettingsScreen(
@@ -130,6 +133,10 @@ fun ProfileSettingsScreen(
         mutableStateOf(viewModel.repository.duressPinManager.getDecoyCancelPin())
     }
 
+    var phoneVerificationFeedback by remember { mutableStateOf<String?>(null) }
+    var selfPinInput by remember { mutableStateOf("") }
+    var generatedPin by remember { mutableStateOf("") }
+
     val phoneHintLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { res ->
@@ -138,9 +145,19 @@ fun ProfileSettingsScreen(
                 val hintPhone = Identity.getSignInClient(context).getPhoneNumberFromIntent(res.data)
                 if (hintPhone.isNotBlank()) {
                     phone = hintPhone
+                    phoneVerificationFeedback = null
                     viewModel.verifyPhoneHintResult(hintPhone)
+                } else {
+                    phoneVerificationFeedback = "No SIM number returned. Enter your number below and use Self-SMS."
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                phoneVerificationFeedback = "SIM selector unavailable (${e.localizedMessage ?: "no SIM info"}). Use Self-SMS below."
+            }
+        } else {
+            if (generatedPin.isBlank()) {
+                generatedPin = viewModel.generateSelfSmsCode()
+            }
+            phoneVerificationFeedback = "SIM hint cancelled or unavailable — use Self-SMS code $generatedPin below."
         }
     }
 
@@ -263,20 +280,34 @@ fun ProfileSettingsScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Google Firebase Authentication active • Profile synced to Firestore",
+                                text = "Google Firebase Authentication active • Synced to Firestore",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(modifier = Modifier.height(10.dp))
-                            OutlinedButton(
-                                onClick = { viewModel.signOut() },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("sign_out_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Sign Out")
+                                Button(
+                                    onClick = { viewModel.syncCloudNow() },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("sync_cloud_now_button"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SafetyTeal)
+                                ) {
+                                    Text("Sync Cloud", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.signOut() },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("sign_out_button")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Sign Out", fontSize = 12.sp, maxLines = 1)
+                                }
                             }
                         } else {
                             Text(
@@ -395,17 +426,46 @@ fun ProfileSettingsScreen(
                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text("Step 1: ₹0 Free Phone Verification", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = PoliceBlue)
                                     Text(
-                                        "Select your active SIM number instantly or use Self-SMS loopback.",
+                                        "Select your active SIM number via Google Play Hint or verify via Self-SMS loopback.",
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
 
-                                    var selfPinInput by remember { mutableStateOf("") }
-                                    var generatedPin by remember { mutableStateOf("") }
+                                    OutlinedTextField(
+                                        value = phone,
+                                        onValueChange = {
+                                            phone = it
+                                            phoneVerificationFeedback = null
+                                        },
+                                        label = { Text("Mobile Number to Verify") },
+                                        placeholder = { Text("With country code e.g. +919876543210") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("verify_phone_number_input")
+                                    )
+
+                                    if (!phoneVerificationFeedback.isNullOrBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = WarningAmber.copy(alpha = 0.14f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = phoneVerificationFeedback!!,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.padding(10.dp)
+                                            )
+                                        }
+                                    }
 
                                     // Real Google Play Services PhoneNumberHintIntent (₹0, zero OTP SMS cost)
                                     Button(
                                         onClick = {
+                                            phoneVerificationFeedback = null
                                             val request = GetPhoneNumberHintIntentRequest.builder().build()
                                             Identity.getSignInClient(context).getPhoneNumberHintIntent(request)
                                                 .addOnSuccessListener { pendingIntent ->
@@ -413,24 +473,31 @@ fun ProfileSettingsScreen(
                                                         phoneHintLauncher.launch(
                                                             IntentSenderRequest.Builder(pendingIntent).build()
                                                         )
-                                                    } catch (_: Exception) {
-                                                        if (phone.trim().length >= 10) {
+                                                    } catch (e: Exception) {
+                                                        if (PhoneNormalizer.isValidPhoneNumber(phone)) {
                                                             viewModel.verifyPhoneHintResult(phone.trim())
+                                                        } else {
+                                                            generatedPin = viewModel.generateSelfSmsCode()
+                                                            phoneVerificationFeedback = "SIM selector failed (${e.localizedMessage ?: "unavailable"}). Enter your 10+ digit number above or verify using Self-SMS code $generatedPin."
                                                         }
                                                     }
                                                 }
-                                                .addOnFailureListener {
-                                                    if (phone.trim().length >= 10) {
-                                                        viewModel.verifyPhoneHintResult(phone.trim())
-                                                    } else {
+                                                .addOnFailureListener { err ->
+                                                    if (PhoneNormalizer.isValidPhoneNumber(phone)) {
                                                         generatedPin = viewModel.generateSelfSmsCode()
-                                                        val smsUri = Uri.parse("smsto:${phone.ifBlank { "+919999999999" }}")
+                                                        val smsUri = Uri.parse("smsto:${phone.trim()}")
                                                         val intent = Intent(Intent.ACTION_SENDTO, smsUri).apply {
                                                             putExtra("sms_body", "RakshaOne Verification Code: $generatedPin")
                                                         }
-                                                        try {
-                                                            context.startActivity(intent)
-                                                        } catch (_: Exception) {}
+                                                        val launched = runCatching { context.startActivity(intent) }.isSuccess
+                                                        phoneVerificationFeedback = if (launched) {
+                                                            "Google SIM Hint unavailable on this device. Send the pre-filled SMS to yourself with code $generatedPin and enter it below."
+                                                        } else {
+                                                            "Google SIM Hint unavailable (${err.localizedMessage ?: "no SIM info"}). Use Self-SMS code $generatedPin below."
+                                                        }
+                                                    } else {
+                                                        generatedPin = viewModel.generateSelfSmsCode()
+                                                        phoneVerificationFeedback = "Google SIM Hint unavailable (${err.localizedMessage ?: "no Play SIM metadata"}). Enter your mobile number above, then tap Self-SMS (code: $generatedPin)."
                                                     }
                                                 }
                                         },
@@ -448,14 +515,21 @@ fun ProfileSettingsScreen(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                         Button(
                                             onClick = {
+                                                if (!PhoneNormalizer.isValidPhoneNumber(phone)) {
+                                                    phoneVerificationFeedback = "Enter a valid 10+ digit mobile number above first."
+                                                    return@Button
+                                                }
                                                 generatedPin = viewModel.generateSelfSmsCode()
-                                                val smsUri = Uri.parse("smsto:${phone.ifBlank { "+919999999999" }}")
+                                                val smsUri = Uri.parse("smsto:${phone.trim()}")
                                                 val intent = Intent(Intent.ACTION_SENDTO, smsUri).apply {
                                                     putExtra("sms_body", "RakshaOne Verification Code: $generatedPin")
                                                 }
-                                                try {
-                                                    context.startActivity(intent)
-                                                } catch (_: Exception) {}
+                                                val launched = runCatching { context.startActivity(intent) }.isSuccess
+                                                phoneVerificationFeedback = if (launched) {
+                                                    "Send the SMS to your own number (${phone.trim()}), then enter code $generatedPin below."
+                                                } else {
+                                                    "No SMS app available on this device — enter verification code $generatedPin below to confirm."
+                                                }
                                             },
                                             modifier = Modifier.weight(1f),
                                             colors = ButtonDefaults.buttonColors(containerColor = PoliceBlue)
@@ -467,9 +541,10 @@ fun ProfileSettingsScreen(
                                             onClick = {
                                                 val link = "https://wa.me/?text=" + Uri.encode("Verify my RakshaOne Responder ID! Open link: rakshaone://verify-peer?uid=${currentUser?.uid ?: "user"}&code=${goodCitizenProfile.endorsementCode}")
                                                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link))
-                                                try {
-                                                    context.startActivity(intent)
-                                                } catch (_: Exception) {}
+                                                val launched = runCatching { context.startActivity(intent) }.isSuccess
+                                                if (!launched) {
+                                                    viewModel.notifyStatusMessage("WhatsApp not installed on this device.")
+                                                }
                                             },
                                             modifier = Modifier.weight(1f)
                                         ) {
@@ -477,22 +552,39 @@ fun ProfileSettingsScreen(
                                         }
                                     }
 
+                                    if (generatedPin.isNotBlank()) {
+                                        Text(
+                                            text = "Generated 6-digit verification code: $generatedPin",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = PoliceBlue
+                                        )
+                                    }
+
                                     OutlinedTextField(
                                         value = selfPinInput,
                                         onValueChange = { if (it.length <= 6) selfPinInput = it.filter(Char::isDigit) },
                                         label = { Text("Enter 6-Digit Code") },
                                         placeholder = { Text(generatedPin.ifBlank { "e.g. 482910" }) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                         singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("self_sms_pin_input")
                                     )
 
                                     Button(
                                         onClick = {
-                                            viewModel.verifySelfSmsCode(selfPinInput)
-                                            selfPinInput = ""
+                                            if (viewModel.verifySelfSmsCode(selfPinInput, phone)) {
+                                                selfPinInput = ""
+                                                generatedPin = ""
+                                                phoneVerificationFeedback = null
+                                            }
                                         },
                                         enabled = selfPinInput.length == 6,
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("confirm_sms_code_button"),
                                         colors = ButtonDefaults.buttonColors(containerColor = SafetyTeal)
                                     ) {
                                         Text("Confirm 6-Digit Code (+15 Pts)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
@@ -889,7 +981,15 @@ fun ProfileSettingsScreen(
             onDismissRequest = { showSavedMessage = false },
             icon = { Icon(Icons.Default.CheckCircle, contentDescription = null, tint = SafetyTeal) },
             title = { Text("Profile Updated") },
-            text = { Text("Your medical card and emergency preferences have been saved locally.") },
+            text = {
+                Text(
+                    if (currentUser != null) {
+                        "Your medical card, phone ID, and emergency preferences have been saved locally and synced to Firestore."
+                    } else {
+                        "Your medical card and emergency preferences have been saved to your local vault. Sign in with Google to sync to Firestore."
+                    }
+                )
+            },
             confirmButton = {
                 Button(onClick = { showSavedMessage = false }) {
                     Text("OK")

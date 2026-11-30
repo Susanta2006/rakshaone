@@ -627,3 +627,89 @@ test("EvidenceVault & FAKE_CALL_GUARD: chunked auto-upload readable by guardians
   await assertSucceeds(aliceDb.collection("evidence_vault").doc("FAKE-INC-1_audio_deadbeef_0").delete());
 });
 
+test("Citizen Phone Sync & NearbyPresence: enforces zero-start, <=25 point steps, and owner-only nearby presence", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = new Date(Date.now() - 2000);
+
+  // Create zero-start citizen doc with phone verified = true and trustScore = 0
+  await assertSucceeds(
+    aliceDb.collection("citizens").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      displayName: "Alice",
+      isPhoneVerified: true,
+      verifiedPhone: "+919876543210",
+      verificationStatus: "PENDING",
+      verificationDocType: "Active SIM Verified",
+      docLastFourHint: "3210",
+      trustScore: 0,
+      acceptedHelpsCount: 0,
+      completedHelpsCount: 0,
+      declinedHelpsCount: 0,
+      isVolunteerActive: false,
+      badgeLevel: "Verified Citizen",
+      endorsementCode: "RK-ALICE2",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Points ledger entry + +15 step increment succeeds
+  await assertSucceeds(
+    aliceDb.collection("points_ledger").doc("PTS-ALICE-1").set({
+      entryId: "PTS-ALICE-1",
+      citizenUid: ALICE_UID,
+      delta: 15,
+      balanceAfter: 15,
+      reasonCode: "GOOGLE_PHONE_HINT_VERIFIED",
+      relatedIncidentId: "",
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("citizens").doc(ALICE_UID).update({
+      uid: ALICE_UID,
+      trustScore: 15,
+      updatedAt: new Date(),
+    })
+  );
+  // Jump > 25 in single update fails
+  await assertFails(
+    aliceDb.collection("citizens").doc(ALICE_UID).update({
+      uid: ALICE_UID,
+      trustScore: 60,
+      updatedAt: new Date(),
+    })
+  );
+
+  // NearbyPresence: Alice writes own presence, Bob can read/list, Bob cannot spoof Alice's doc
+  await assertSucceeds(
+    aliceDb.collection("nearby_presence").doc(ALICE_UID).set({
+      ownerUid: ALICE_UID,
+      displayName: "Alice",
+      roleTag: "Citizen Responder",
+      isVerifiedResponder: false,
+      isOnDuty: false,
+      lat: 23.8357,
+      lng: 91.2699,
+      geohashPrefix: "w5t6",
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(bobDb.collection("nearby_presence").get());
+  await assertFails(
+    bobDb.collection("nearby_presence").doc(ALICE_UID).set({
+      ownerUid: ALICE_UID,
+      displayName: "Spoof",
+      roleTag: "Responder",
+      isVerifiedResponder: true,
+      isOnDuty: true,
+      lat: 23.8357,
+      lng: 91.2699,
+      geohashPrefix: "w5t6",
+      updatedAt: ts,
+    })
+  );
+});
+
+

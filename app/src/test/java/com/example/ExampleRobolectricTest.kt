@@ -1552,5 +1552,39 @@ class ExampleRobolectricTest {
     }
     assertNotNull(monitor.isOnline.value)
   }
+
+  @Test
+  fun `provisioned Firebase config resources resolve cleanly for Google Sign-In and Firestore`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val dbId = context.getString(R.string.firestore_database_id)
+    val webClientId = context.getString(R.string.default_web_client_id)
+    assertTrue("firestore_database_id must not be blank", dbId.isNotBlank())
+    assertTrue("default_web_client_id must be provisioned", webClientId.endsWith(".apps.googleusercontent.com"))
+    val authManager = com.example.data.auth.AuthManager(context)
+    assertTrue("FirebaseApp must initialize cleanly with google-services.json", authManager.isFirebaseConfigured())
+  }
+
+  @Test
+  fun `GoodCitizenManager self-SMS verification saves phone number and unlocks with 1 core family contact`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val manager = GoodCitizenManager(context)
+    val pin = manager.generateSelfSmsVerificationPin()
+    assertEquals(6, pin.length)
+
+    val ok = manager.verifySelfSmsPin(
+      enteredPin = pin,
+      circleContactCount = 1,
+      coreFamilyCount = 1,
+      phoneNumber = "+919876543210"
+    )
+    assertTrue(ok)
+    assertEquals("+919876543210", manager.getVerifiedPhoneNumber())
+    val profile = manager.citizenProfile.value
+    assertTrue(profile.isPhoneVerified)
+    assertEquals(CitizenVerificationStatus.VERIFIED, profile.verificationStatus)
+    assertEquals(15, profile.trustScore)
+    assertEquals("3210", profile.docLastFourHint)
+  }
 }
+
 
