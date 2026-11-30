@@ -98,6 +98,54 @@ secrets {
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
+abstract class FallbackGoogleServicesResTask : DefaultTask() {
+  @get:org.gradle.api.tasks.InputFiles
+  @get:org.gradle.api.tasks.PathSensitive(org.gradle.api.tasks.PathSensitivity.RELATIVE)
+  abstract val googleServicesResFiles: ConfigurableFileCollection
+
+  @get:org.gradle.api.tasks.OutputDirectory
+  abstract val outputDir: DirectoryProperty
+
+  @org.gradle.api.tasks.TaskAction
+  fun generate() {
+    val dir = outputDir.get().asFile
+    dir.deleteRecursively()
+    dir.mkdirs()
+    val hasDefaultWebClientId =
+      googleServicesResFiles.files.any { file ->
+        file.isFile && file.readText().contains("name=\"default_web_client_id\"")
+      }
+    if (!hasDefaultWebClientId) {
+      val valuesDir = File(dir, "values").apply { mkdirs() }
+      File(valuesDir, "google_services_fallback.xml").writeText(
+        """
+        <?xml version="1.0" encoding="utf-8"?>
+        <resources>
+            <string name="default_web_client_id" translatable="false"></string>
+        </resources>
+        """.trimIndent() + "\n"
+      )
+    }
+  }
+}
+
+androidComponents {
+  onVariants { variant ->
+    val capName = variant.name.replaceFirstChar { it.uppercaseChar() }
+    val gsTaskName = "process${capName}GoogleServices"
+    val gsGeneratedDir = layout.buildDirectory.dir("generated/res/$gsTaskName")
+    val taskProvider =
+      tasks.register<FallbackGoogleServicesResTask>("generate${capName}GoogleServicesFallbackRes") {
+        dependsOn(tasks.matching { it.name == gsTaskName })
+        googleServicesResFiles.from(fileTree(gsGeneratedDir))
+      }
+    variant.sources.res?.addGeneratedSourceDirectory(
+      taskProvider,
+      FallbackGoogleServicesResTask::outputDir
+    )
+  }
+}
+
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {

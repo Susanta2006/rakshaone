@@ -3,6 +3,7 @@ package com.example.data.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.Resources
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -101,10 +102,23 @@ class AuthManager(private val context: Context) {
         }
     }
 
-    private fun resolveWebClientId(): String? {
+    private fun resolveWebClientId(targetContext: Context = context): String? {
         return try {
-            appContext.getString(R.string.default_web_client_id).trim().takeIf { it.isNotEmpty() }
-        } catch (_: Throwable) {
+            val resId = R.string.default_web_client_id
+            if (resId == 0) {
+                Log.w(tag, "default_web_client_id resource ID is 0; Google Sign-In disabled.")
+                return null
+            }
+            // Verify resource exists in target/app Resources before reading string value
+            targetContext.resources.getResourceName(resId)
+            targetContext.getString(R.string.default_web_client_id)
+                .trim()
+                .takeIf { it.isNotEmpty() && !it.startsWith("YOUR_", ignoreCase = true) }
+        } catch (e: Resources.NotFoundException) {
+            Log.w(tag, "default_web_client_id resource not found: ${e.message}")
+            null
+        } catch (t: Throwable) {
+            Log.w(tag, "Unable to read default_web_client_id: ${t.message}")
             null
         }
     }
@@ -121,8 +135,8 @@ class AuthManager(private val context: Context) {
             _authState.value = AuthState.Authenticated(existing)
             return@withContext true
         }
-        val clientId = resolveWebClientId() ?: return@withContext false
         val hostContext = activityContext.findActivity() ?: activityContext
+        val clientId = resolveWebClientId(hostContext) ?: resolveWebClientId(appContext) ?: return@withContext false
         return@withContext try {
             val googleIdOption = GetGoogleIdOption.Builder()
                 .setFilterByAuthorizedAccounts(true)
@@ -170,14 +184,13 @@ class AuthManager(private val context: Context) {
             _authState.value = AuthState.Error(msg)
             return@withContext Result.failure(IllegalStateException(msg))
         }
-        val clientId = resolveWebClientId()
+        val hostContext = activityContext.findActivity() ?: activityContext
+        val clientId = resolveWebClientId(hostContext) ?: resolveWebClientId(appContext)
         if (clientId == null) {
             val msg = "Google Sign-In configuration missing: default_web_client_id not found."
             _authState.value = AuthState.Error(msg)
             return@withContext Result.failure(IllegalStateException(msg))
         }
-
-        val hostContext = activityContext.findActivity() ?: activityContext
         _authState.value = AuthState.Loading
         try {
             val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()

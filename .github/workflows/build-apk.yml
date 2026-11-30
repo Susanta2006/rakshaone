@@ -35,9 +35,23 @@ jobs:
           SECRET_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          GOOGLE_SERVICES_JSON_RAW: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           # Ensure .env exists so Secrets Gradle Plugin resolves cleanly
           touch .env
+
+          if [ ! -f app/google-services.json ]; then
+            if [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_B64" | tr -d '[:space:]' | base64 -d > app/google-services.json
+              echo "Configured app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
+            elif [ -n "$GOOGLE_SERVICES_JSON_RAW" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_RAW" > app/google-services.json
+              echo "Configured app/google-services.json from GOOGLE_SERVICES_JSON secret."
+            else
+              echo "::warning::app/google-services.json is missing; building with fallback resources (commit app/google-services.json or set GOOGLE_SERVICES_JSON_BASE64 for Firebase/Google Sign-In)."
+            fi
+          fi
 
           KEYSTORE_TARGET="${{ github.workspace }}/release-personal.jks"
           rm -f "$KEYSTORE_TARGET"
