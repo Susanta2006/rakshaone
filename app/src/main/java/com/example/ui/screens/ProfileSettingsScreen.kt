@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -588,6 +589,42 @@ fun ProfileSettingsScreen(
                                         colors = ButtonDefaults.buttonColors(containerColor = SafetyTeal)
                                     ) {
                                         Text("Confirm 6-Digit Code (+15 Pts)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = SafetyTeal.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, SafetyTeal.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("phone_verified_badge")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = SafetyTeal,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        val displayDigits = goodCitizenProfile.docLastFourHint.takeIf { it.isNotBlank() }?.let { "•••• $it" } ?: phone.ifBlank { "Active SIM" }
+                                        Text(
+                                            text = "Phone Verified ($displayDigits)",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = SafetyTeal
+                                        )
+                                        Text(
+                                            text = "${goodCitizenProfile.verificationDocType.ifBlank { "Active SIM Verified" }} • Linked to Zero-Start Identity",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
                             }

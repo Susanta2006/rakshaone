@@ -19,6 +19,10 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import kotlinx.coroutines.CancellationException
@@ -285,16 +289,22 @@ class AuthManager(private val context: Context) {
             throw e
         } catch (e: Exception) {
             Log.e(tag, "Email sign-in failed", e)
+            val errorCode = (e as? FirebaseAuthException)?.errorCode.orEmpty()
             val raw = e.localizedMessage.orEmpty()
             val msg = when {
-                raw.contains("FirebaseAuthInvalidUserException", ignoreCase = true) ||
+                e is FirebaseAuthInvalidUserException ||
+                errorCode == "ERROR_USER_NOT_FOUND" ||
                 raw.contains("user-not-found", ignoreCase = true) ||
                 raw.contains("no user record", ignoreCase = true) ->
                     "No account found with this email. Please switch to Register."
-                raw.contains("FirebaseAuthInvalidCredentialsException", ignoreCase = true) ||
+                e is FirebaseAuthInvalidCredentialsException ||
+                errorCode == "ERROR_WRONG_PASSWORD" ||
+                errorCode == "ERROR_INVALID_CREDENTIAL" ||
+                errorCode == "ERROR_INVALID_EMAIL" ||
                 raw.contains("wrong-password", ignoreCase = true) ||
                 raw.contains("password is invalid", ignoreCase = true) ->
-                    "Incorrect password. Please verify and try again, or reset password."
+                    "Incorrect email or password. Please verify and try again, or reset password."
+                errorCode == "ERROR_OPERATION_NOT_ALLOWED" ||
                 raw.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ||
                 raw.contains("operation-not-allowed", ignoreCase = true) ||
                 raw.contains("sign-in provider is disabled", ignoreCase = true) ->
@@ -360,12 +370,19 @@ class AuthManager(private val context: Context) {
             throw e
         } catch (e: Exception) {
             Log.e(tag, "Email registration failed", e)
+            val errorCode = (e as? FirebaseAuthException)?.errorCode.orEmpty()
             val raw = e.localizedMessage.orEmpty()
             val msg = when {
-                raw.contains("FirebaseAuthUserCollisionException", ignoreCase = true) ||
+                e is FirebaseAuthUserCollisionException ||
+                errorCode == "ERROR_EMAIL_ALREADY_IN_USE" ||
                 raw.contains("email-already-in-use", ignoreCase = true) ||
                 raw.contains("email address is already in use", ignoreCase = true) ->
                     "This email is already registered. Please switch to Sign In."
+                errorCode == "ERROR_WEAK_PASSWORD" ->
+                    "Password is too weak. Please use at least 6 characters."
+                errorCode == "ERROR_INVALID_EMAIL" ->
+                    "Please enter a valid email address."
+                errorCode == "ERROR_OPERATION_NOT_ALLOWED" ||
                 raw.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ||
                 raw.contains("operation-not-allowed", ignoreCase = true) ||
                 raw.contains("sign-in provider is disabled", ignoreCase = true) ->

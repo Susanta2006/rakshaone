@@ -878,8 +878,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val verifiedCitizenPhone = repository.goodCitizenManager.getVerifiedPhoneNumber()
                 val currentLocal = repository.database.userDao().getUserProfileOnce() ?: UserProfileEntity()
                 val mergedLocal = currentLocal.copy(
-                    name = currentLocal.name.ifBlank { user.displayName.orEmpty() },
-                    email = currentLocal.email.ifBlank { user.email.orEmpty() },
+                    name = user.displayName?.takeIf { it.isNotBlank() } ?: currentLocal.name,
+                    email = user.email?.takeIf { it.isNotBlank() } ?: currentLocal.email,
                     phone = currentLocal.phone.ifBlank { verifiedCitizenPhone }
                 )
                 if (mergedLocal != currentLocal) {
@@ -1711,26 +1711,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onSuccess: () -> Unit = {}
     ) {
         val existingLocal = repository.database.userDao().getUserProfileOnce() ?: UserProfileEntity()
+        val userEmail = signedInUser.email?.takeIf { it.isNotBlank() } ?: existingLocal.email
+        val userName = pendingName.trim().ifBlank {
+            signedInUser.displayName?.takeIf { it.isNotBlank() } ?: existingLocal.name
+        }
+        val userPhone = pendingPhone.trim().ifBlank { existingLocal.phone }
+        val userBlood = pendingBloodGroup.trim().ifBlank { existingLocal.bloodGroup }
+
         val updatedLocal = existingLocal.copy(
-            name = pendingName.trim().ifBlank { existingLocal.name.ifBlank { signedInUser.displayName.orEmpty() } },
-            email = existingLocal.email.ifBlank { signedInUser.email.orEmpty() },
-            phone = pendingPhone.trim().ifBlank { existingLocal.phone },
-            bloodGroup = pendingBloodGroup.trim().ifBlank { existingLocal.bloodGroup }
+            name = userName,
+            email = userEmail,
+            phone = userPhone,
+            bloodGroup = userBlood
         )
         repository.saveUserProfile(updatedLocal)
         var syncWarning: String? = null
         if (authManager.isFirebaseConfigured()) {
             val upsertRes = firestoreProfileRepository.upsertProfile(
                 profile = updatedLocal,
-                authDisplayName = updatedLocal.name.ifBlank { signedInUser.displayName },
-                authEmail = signedInUser.email
+                authDisplayName = userName,
+                authEmail = userEmail
             )
             upsertRes.onFailure { err ->
                 syncWarning = err.localizedMessage ?: "Cloud write failed"
             }
             repository.syncWithCloudOnSignIn()
             val citizenSyncRes = repository.goodCitizenManager.hydrateFromCloudAndSync(
-                updatedLocal.name.ifBlank { signedInUser.displayName }
+                userName
             )
             if (syncWarning == null) {
                 citizenSyncRes.onFailure { err ->
@@ -1827,7 +1834,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val user = currentUser.value
             if (user == null) {
-                _statusEvents.tryEmit("Sign in with Google first to sync profile & verification to Firestore.")
+                _statusEvents.tryEmit("Sign in with Google or Email first to sync profile & verification to Firestore.")
                 return@launch
             }
             if (!authManager.isFirebaseConfigured()) {
